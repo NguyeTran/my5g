@@ -80,6 +80,53 @@ func BuildInitialUEMessage(ranUeID int64, nasPdu []byte) ([]byte, error) {
 	return ngap.Encoder(pdu)
 }
 
+// BuildUplinkNASTransport: từ lá thư thứ 2 trở đi, gNB dùng phong bì này (TS 38.413 §9.2.5.3).
+// Khác InitialUEMessage: có thêm AMF-UE-NGAP-ID vì giờ AMF đã đặt số hiệu cho UE.
+func BuildUplinkNASTransport(amfUeID, ranUeID int64, nasPdu []byte) ([]byte, error) {
+	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentInitiatingMessage}
+	pdu.InitiatingMessage = new(ngapType.InitiatingMessage)
+	im := pdu.InitiatingMessage
+	im.ProcedureCode.Value = ngapType.ProcedureCodeUplinkNASTransport
+	im.Criticality.Value = ngapType.CriticalityPresentIgnore
+	im.Value.Present = ngapType.InitiatingMessagePresentUplinkNASTransport
+	im.Value.UplinkNASTransport = new(ngapType.UplinkNASTransport)
+	ies := &im.Value.UplinkNASTransport.ProtocolIEs
+
+	// Ô 0: AMF-UE-NGAP-ID (số hiệu AMF đặt, lấy từ DownlinkNASTransport trước đó)
+	ie := ngapType.UplinkNASTransportIEs{}
+	ie.Id.Value = ngapType.ProtocolIEIDAMFUENGAPID
+	ie.Criticality.Value = ngapType.CriticalityPresentReject
+	ie.Value.Present = ngapType.UplinkNASTransportIEsPresentAMFUENGAPID
+	ie.Value.AMFUENGAPID = &ngapType.AMFUENGAPID{Value: amfUeID}
+	ies.List = append(ies.List, ie)
+
+	// Ô 1: RAN-UE-NGAP-ID
+	ie = ngapType.UplinkNASTransportIEs{}
+	ie.Id.Value = ngapType.ProtocolIEIDRANUENGAPID
+	ie.Criticality.Value = ngapType.CriticalityPresentReject
+	ie.Value.Present = ngapType.UplinkNASTransportIEsPresentRANUENGAPID
+	ie.Value.RANUENGAPID = &ngapType.RANUENGAPID{Value: ranUeID}
+	ies.List = append(ies.List, ie)
+
+	// Ô 2: NAS-PDU
+	ie = ngapType.UplinkNASTransportIEs{}
+	ie.Id.Value = ngapType.ProtocolIEIDNASPDU
+	ie.Criticality.Value = ngapType.CriticalityPresentReject
+	ie.Value.Present = ngapType.UplinkNASTransportIEsPresentNASPDU
+	ie.Value.NASPDU = &ngapType.NASPDU{Value: nasPdu}
+	ies.List = append(ies.List, ie)
+
+	// Ô 3: UserLocationInformation
+	ie = ngapType.UplinkNASTransportIEs{}
+	ie.Id.Value = ngapType.ProtocolIEIDUserLocationInformation
+	ie.Criticality.Value = ngapType.CriticalityPresentIgnore
+	ie.Value.Present = ngapType.UplinkNASTransportIEsPresentUserLocationInformation
+	ie.Value.UserLocationInformation = userLocation()
+	ies.List = append(ies.List, ie)
+
+	return ngap.Encoder(pdu)
+}
+
 // DownlinkNAS là những gì gNB cần lấy ra từ phong bì DownlinkNASTransport.
 type DownlinkNAS struct {
 	AmfUeID int64  // số hiệu AMF đặt cho UE (gNB phải nhớ để gửi các bản tin sau)

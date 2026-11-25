@@ -87,8 +87,13 @@ func MessageName(nasPdu []byte) string {
 	if len(nasPdu) < 3 || nasPdu[0] != EPD5GMM {
 		return "không phải 5GMM"
 	}
-	if nasPdu[1]&0x0F != SecHeaderPlain {
-		return fmt.Sprintf("bản tin đã bảo vệ (security header %d)", nasPdu[1]&0x0F)
+	if sh := nasPdu[1] & 0x0F; sh != SecHeaderPlain {
+		// Bản tin đã bọc bảo mật: 7E | sec header | MAC (4 byte) | SQN (1 byte) | bản tin gốc
+		// Lab dùng NEA0 (không mã hoá) nên bản tin gốc vẫn đọc được.
+		if len(nasPdu) < 10 {
+			return fmt.Sprintf("bản tin đã bảo vệ (security header %d)", sh)
+		}
+		return fmt.Sprintf("[bọc bảo mật, header %d] %s", sh, MessageName(nasPdu[7:]))
 	}
 	names := map[byte]string{
 		0x41: "Registration request", 0x42: "Registration accept", 0x43: "Registration complete",
