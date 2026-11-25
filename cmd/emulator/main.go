@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net"
+	"time"
 
 	"github.com/ishidawataru/sctp"
 
@@ -24,6 +26,8 @@ const (
 	imeisv = "4370816125816151"
 
 	ranUeID = 1 // số hiệu gNB đặt cho UE đầu tiên
+
+	gnbN3IP = "192.168.56.102" // IP N3 của gNB (máy ueransim): UPF gửi dữ liệu downlink về đây
 )
 
 func main() {
@@ -62,6 +66,8 @@ func main() {
 	// Mỗi vòng: gNB đọc 1 bản tin từ AMF → làm phần việc của gNB → đưa thư NAS cho UE
 	//           → UE xử lý, có thể sinh thư trả lời → gNB bỏ vào UplinkNASTransport gửi AMF.
 	var amfUeID int64
+	var tunnel gnb.Tunnel // Module 8: tunnel GTP-U của PDU Session
+	var nextDlTEID uint32 // gNB tự cấp DL TEID: 1, 2, 3...
 	for {
 		m, err := gnb.Parse(readNGAP(conn))
 		if err != nil {
@@ -81,13 +87,29 @@ func main() {
 			conn.Write(resp)
 			fmt.Println("[gNB] → AMF: InitialContextSetupResponse")
 
-		case "PDUSessionResourceSetupRequest": // Module 7: thông tin tunnel phía UPF
+		case "PDUSessionResourceSetupRequest":
 			for _, s := range m.PDUSessions {
+				// Module 7: đầu tunnel phía UPF
 				fmt.Printf("[gNB]   PDU Session %d: UPF N3 = %s, UL TEID = 0x%08X, QFI = %v, loại = %d (0 = IPv4)\n",
 					s.ID, s.UpfIP, s.UlTEID, s.QFIs, s.PDUType)
 				if s.NasPdu != nil {
 					m.NasPdu = s.NasPdu // thư cho UE nằm trong từng phiên
 				}
+
+				// Module 8: gNB tự cấp DL TEID, báo đầu tunnel phía mình cho SMF
+				nextDlTEID++
+				tunnel = gnb.Tunnel{
+					SessionID: s.ID, QFIs: s.QFIs,
+					UpfIP: s.UpfIP, UlTEID: s.UlTEID,
+					GnbIP: net.ParseIP(gnbN3IP), DlTEID: nextDlTEID,
+				}
+				resp, err := gnb.BuildPDUSessionResourceSetupResponse(amfUeID, ranUeID, tunnel)
+				if err != nil {
+					log.Fatal(err)
+				}
+				conn.Write(resp)
+				fmt.Printf("[gNB] → AMF: PDUSessionResourceSetupResponse (gNB N3 = %s, DL TEID = 0x%08X)\n",
+					gnbN3IP, tunnel.DlTEID)
 			}
 		}
 
@@ -108,10 +130,13 @@ func main() {
 			fmt.Println("[gNB] → AMF: UplinkNASTransport")
 		}
 
-		// Dừng ở mốc Module 7. Module 8 sẽ gửi PDUSessionResourceSetupResponse đầy đủ.
-		if u.PduAccept != nil {
-			fmt.Println("\n✅ Đã tới mốc Module 7: UE nhận PDU session establishment accept, gNB biết tunnel phía UPF.")
-			fmt.Println("   (Chưa gửi PDUSessionResourceSetupResponse → SMF chưa biết tunnel phía gNB: việc của Module 8)")
+		// Mốc Module 8: tunnel đã có đủ 2 đầu → PDU Session hoàn thành
+		if u.PduAccept != nil && tunnel.DlTEID != 0 {
+			fmt.Println("\n✅ PDU SESSION HOÀN THÀNH. Tunnel GTP-U đủ 2 đầu:")
+			fmt.Printf("   Uplink   gNB → UPF: gửi tới %s, TEID 0x%08X\n", tunnel.UpfIP, tunnel.UlTEID)
+			fmt.Printf("   Downlink UPF → gNB: gửi tới %s, TEID 0x%08X\n", tunnel.GnbIP, tunnel.DlTEID)
+			fmt.Println("   Giữ kết nối 5 giây để SMF kịp cập nhật UPF (PFCP Session Modification)...")
+			time.Sleep(5 * time.Second)
 			return
 		}
 	}
