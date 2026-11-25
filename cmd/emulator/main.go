@@ -2,41 +2,44 @@ package main
 
 import (
 	"fmt"
-	"sync"
+	"log"
+
+	"my5g/internal/gnb"
+)
+
+const (
+	amfIP   = "192.168.56.101"
+	amfPort = 38412
 )
 
 func main() {
-	// Hai "đường ống" thay cho sóng radio giữa UE và gNB
-	ueToGnb := make(chan []byte)
-	gnbToUe := make(chan []byte)
+	// 1. Kết nối SCTP tới AMF
+	conn, err := gnb.DialAMF(amfIP, amfPort)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Printf("SCTP: đã kết nối AMF %s:%d\n", amfIP, amfPort)
 
-	// ===== gNB: chạy song song, phục vụ liên tục =====
-	go func() {
-		for {
-			tin := <-ueToGnb
-			fmt.Printf("gNB nhận: % X\n", tin)
+	// 2. Tạo và gửi NGSetupRequest
+	req, err := gnb.BuildNGSetupRequest()
+	if err != nil {
+		log.Fatal("lỗi tạo NGSetupRequest: ", err)
+	}
+	fmt.Printf("Gửi NGSetupRequest (%d byte): % X\n", len(req), req)
+	if _, err := conn.Write(req); err != nil {
+		log.Fatal("lỗi gửi: ", err)
+	}
 
-			phongBi := append([]byte{0xAA}, tin...)
-			gnbToUe <- phongBi
-		}
-	}()
+	// 3. Chờ và đọc trả lời
+	buf := make([]byte, 65535)
+	n, err := conn.Read(buf)
+	if err != nil {
+		log.Fatal("lỗi đọc: ", err)
+	}
+	fmt.Printf("Nhận %d byte từ AMF\n", n)
 
-	// ===== UE: chạy song song, làm xong việc thì báo Done =====
-	var wg sync.WaitGroup
-	wg.Add(1) // báo trước: có 1 việc (UE) cần chờ
-
-	go func() {
-		defer wg.Done() // khi UE kết thúc thì báo "xong 1 việc"
-
-		regReq := []byte{0x7E, 0x00, 0x41}
-		ueToGnb <- regReq
-		fmt.Println("UE: đã gửi Registration Request")
-
-		traLoi := <-gnbToUe
-		fmt.Printf("UE nhận: % X\n", traLoi)
-	}()
-
-	// ===== main: đứng chờ cho tới khi UE báo Done =====
-	wg.Wait()
-	fmt.Println("main: UE đã xong, kết thúc chương trình")
+	if err := gnb.HandleNGSetupReply(buf[:n]); err != nil {
+		log.Fatal(err)
+	}
 }
