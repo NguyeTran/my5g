@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"time"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/ishidawataru/sctp"
 
@@ -135,11 +137,38 @@ func main() {
 			fmt.Println("\n✅ PDU SESSION HOÀN THÀNH. Tunnel GTP-U đủ 2 đầu:")
 			fmt.Printf("   Uplink   gNB → UPF: gửi tới %s, TEID 0x%08X\n", tunnel.UpfIP, tunnel.UlTEID)
 			fmt.Printf("   Downlink UPF → gNB: gửi tới %s, TEID 0x%08X\n", tunnel.GnbIP, tunnel.DlTEID)
-			fmt.Println("   Giữ kết nối 5 giây để SMF kịp cập nhật UPF (PFCP Session Modification)...")
-			time.Sleep(5 * time.Second)
-			return
+			break
 		}
 	}
+
+	// ===== Module 10–11: mặt dữ liệu =====
+	// gNB: GTP-U trên UDP 2152, nối channel dữ liệu của UE ↔ UPF
+	go func() {
+		if err := gnb.RunUserPlane(tunnel, u.DataUp, u.DataDown); err != nil {
+			log.Fatal(err)
+		}
+	}()
+	// UE: tạo uesimtun0 với IP SMF cấp, nối TUN ↔ channel dữ liệu
+	if err := u.StartDataPlane(); err != nil {
+		log.Fatal(err)
+	}
+	defer u.StopDataPlane()
+
+	// Giữ kết nối SCTP với AMF (đọc và in các bản tin đến sau, nếu có)
+	go func() {
+		for {
+			if m, err := gnb.Parse(readNGAP(conn)); err == nil {
+				fmt.Printf("[gNB] ← AMF: %s\n", m.Name)
+			}
+		}
+	}()
+
+	fmt.Printf("\n🚀 Mở Terminal khác và chạy:  ping -I %s 8.8.8.8\n", ue.TunName)
+	fmt.Println("   Bấm Ctrl+C để thoát.")
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+	fmt.Println("\nĐang dọn dẹp...")
 }
 
 // readNGAP: đọc đúng 1 bản tin NGAP từ AMF (SCTP giữ nguyên ranh giới bản tin).

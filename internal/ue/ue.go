@@ -3,6 +3,8 @@ package ue
 import (
 	"bytes"
 	"fmt"
+	"net"
+	"os"
 
 	"my5g/internal/nas"
 	"my5g/internal/sec"
@@ -28,14 +30,22 @@ type UE struct {
 
 	// Module 5–7
 	Registered bool
-	PduAccept  []byte // thư 5GSM PDU session establishment accept (Module 9 sẽ đọc IP từ đây)
+	PduAccept  []byte // thư 5GSM PDU session establishment accept
+
+	// Module 9–11: mặt dữ liệu
+	IP       net.IP      // IP SMF cấp (Module 9)
+	DataUp   chan []byte // gói IP UE → gNB (thay cho sóng radio, chiều lên)
+	DataDown chan []byte // gói IP gNB → UE (chiều xuống)
+	tun      *os.File    // interface uesimtun0 (Module 11)
 }
 
 func New(mcc, mnc, msin string, k, op []byte) *UE {
 	return &UE{
 		MCC: mcc, MNC: mnc, MSIN: msin, K: k, OP: op,
-		ToGnb:   make(chan []byte, 10),
-		FromGnb: make(chan []byte, 10),
+		ToGnb:    make(chan []byte, 10),
+		FromGnb:  make(chan []byte, 10),
+		DataUp:   make(chan []byte, 100),
+		DataDown: make(chan []byte, 100),
 	}
 }
 
@@ -179,7 +189,15 @@ func (u *UE) handleDLNasTransport(plain []byte) error {
 	}
 	fmt.Printf("[UE ]   Bên trong: %s, %d byte\n", nas.SMMessageName(sm), len(sm))
 	if len(sm) > 3 && sm[3] == nas.MsgPduEstAccept {
+		// Module 9: đọc IP SMF cấp cho UE
+		acc, err := nas.ParsePduAccept(sm)
+		if err != nil {
+			return err
+		}
 		u.PduAccept = sm
+		u.IP = acc.IP
+		fmt.Printf("[UE ]   🌐 PDU Session %d: IP của UE = %s (loại %d = IPv4, SSC mode %d)\n",
+			acc.SessionID, acc.IP, acc.SessionType, acc.SSCMode)
 	}
 	return nil
 }
