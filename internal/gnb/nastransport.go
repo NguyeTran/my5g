@@ -16,10 +16,15 @@ var tac = aper.OctetString{0x00, 0x00, 0x01}
 
 // userLocation: UE đang ở cell nào (NR-CGI) và vùng nào (TAI). Dùng chung cho mọi bản tin uplink.
 func userLocation() *ngapType.UserLocationInformation {
+	return userLocationCell(nrCellID)
+}
+
+// userLocationCell: như userLocation nhưng chọn cell (gNB2 dùng cell khác khi handover).
+func userLocationCell(cell aper.BitString) *ngapType.UserLocationInformation {
 	uli := &ngapType.UserLocationInformation{Present: ngapType.UserLocationInformationPresentUserLocationInformationNR}
 	uli.UserLocationInformationNR = new(ngapType.UserLocationInformationNR)
 	uli.UserLocationInformationNR.NRCGI.PLMNIdentity.Value = plmnID
-	uli.UserLocationInformationNR.NRCGI.NRCellIdentity.Value = nrCellID
+	uli.UserLocationInformationNR.NRCGI.NRCellIdentity.Value = cell
 	uli.UserLocationInformationNR.TAI.PLMNIdentity.Value = plmnID
 	uli.UserLocationInformationNR.TAI.TAC.Value = tac
 	return uli

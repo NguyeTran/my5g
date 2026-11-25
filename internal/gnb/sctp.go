@@ -21,12 +21,22 @@ func ppidNetworkOrder(p uint32) uint32 {
 
 // DialAMF mở kết nối SCTP tới AMF và đặt PPID=60, stream 0 cho mọi bản tin gửi đi.
 func DialAMF(amfIP string, port int) (*sctp.SCTPConn, error) {
+	return DialAMFFrom("", amfIP, port)
+}
+
+// DialAMFFrom giống DialAMF nhưng chọn IP nguồn (localIP). Dùng cho gNB thứ hai (handover):
+// mỗi gNB có IP N2 riêng để AMF phân biệt hai trạm.
+func DialAMFFrom(localIP, amfIP string, port int) (*sctp.SCTPConn, error) {
 	addr := &sctp.SCTPAddr{
 		IPAddrs: []net.IPAddr{{IP: net.ParseIP(amfIP)}},
 		Port:    port,
 	}
+	var laddr *sctp.SCTPAddr
+	if localIP != "" {
+		laddr = &sctp.SCTPAddr{IPAddrs: []net.IPAddr{{IP: net.ParseIP(localIP)}}}
+	}
 
-	conn, err := sctp.DialSCTP("sctp", nil, addr)
+	conn, err := sctp.DialSCTP("sctp", laddr, addr)
 	if err != nil {
 		return nil, fmt.Errorf("không kết nối được AMF %s:%d: %w", amfIP, port, err)
 	}

@@ -11,8 +11,13 @@ import (
 // PLMN 208/93 mã hoá BCD
 var plmnID = aper.OctetString{0x02, 0xF8, 0x39}
 
-// BuildNGSetupRequest tạo bản tin NGSetupRequest đã mã hoá APER, sẵn sàng gửi qua SCTP.
+// BuildNGSetupRequest tạo bản tin NGSetupRequest đã mã hoá APER, sẵn sàng gửi qua SCTP (gNB-ID = 1).
 func BuildNGSetupRequest() ([]byte, error) {
+	return BuildNGSetupRequestID(1)
+}
+
+// BuildNGSetupRequestID: như trên nhưng chọn gNB-ID (24 bit). gNB thứ hai dùng ID 2.
+func BuildNGSetupRequestID(gnbID uint32) ([]byte, error) {
 	// --- Vỏ ngoài: InitiatingMessage, thủ tục NGSetup ---
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentInitiatingMessage}
 	pdu.InitiatingMessage = new(ngapType.InitiatingMessage)
@@ -34,7 +39,8 @@ func BuildNGSetupRequest() ([]byte, error) {
 	ran.GlobalGNBID = new(ngapType.GlobalGNBID)
 	ran.GlobalGNBID.PLMNIdentity.Value = plmnID
 	ran.GlobalGNBID.GNBID.Present = ngapType.GNBIDPresentGNBID
-	ran.GlobalGNBID.GNBID.GNBID = &aper.BitString{Bytes: []byte{0x00, 0x00, 0x01}, BitLength: 24}
+	ran.GlobalGNBID.GNBID.GNBID = &aper.BitString{
+		Bytes: []byte{byte(gnbID >> 16), byte(gnbID >> 8), byte(gnbID)}, BitLength: 24}
 	ies.List = append(ies.List, ie)
 
 	// --- IE 2: SupportedTAList = TAC 1, PLMN 208/93, slice 1/010203 ---
