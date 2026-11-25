@@ -46,6 +46,18 @@ func KSeaf(kAusf []byte, snName string) []byte {
 	return KDF(kAusf, 0x6C, []byte(snName))
 }
 
+// Mã loại khoá thuật toán (TS 33.501 Phụ lục A.8)
+const (
+	AlgTypeNASEnc = 0x01 // khoá mã hoá NAS
+	AlgTypeNASInt = 0x02 // khoá toàn vẹn (chữ ký) NAS
+)
+
+// AlgKey: khoá cho 1 thuật toán = 128 bit cuối của KDF(K_AMF, 0x69, loại khoá, mã thuật toán)  (TS 33.501 A.8)
+// Ví dụ khoá chữ ký NIA2: AlgKey(kAmf, AlgTypeNASInt, 0x02)
+func AlgKey(kAmf []byte, algType, algID byte) []byte {
+	return KDF(kAmf, 0x69, []byte{algType}, []byte{algID})[16:]
+}
+
 // KAmf = KDF(K_SEAF, 0x6D, SUPI, ABBA)              (TS 33.501 A.7). SUPI là chuỗi chữ số IMSI.
 func KAmf(kSeaf []byte, supi string, abba []byte) []byte {
 	return KDF(kSeaf, 0x6D, []byte(supi), abba)

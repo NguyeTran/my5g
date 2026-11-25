@@ -49,7 +49,12 @@ func EncodeBCDSwapped(digits string) []byte {
 
 // BuildRegistrationRequest tạo bản tin NAS Registration Request (chưa bảo vệ),
 // dùng SUCI null-scheme (SUPI không bị mã hoá). TS 24.501 §8.2.6.
-func BuildRegistrationRequest(mcc, mnc, msin string) ([]byte, error) {
+//
+// full = false: bản gửi lần đầu, lúc chưa có khoá → chỉ các IE "được phép lộ" (cleartext IE, TS 24.501 §4.4.6).
+// full = true : bản đầy đủ, gửi lại trong Security Mode Complete (đã có chữ ký):
+//
+//	thêm 5GMM capability (bắt buộc với free5GC) và Requested NSSAI (slice UE muốn dùng).
+func BuildRegistrationRequest(mcc, mnc, msin string, full bool) ([]byte, error) {
 	plmn, err := EncodePLMN(mcc, mnc)
 	if err != nil {
 		return nil, err
@@ -75,9 +80,21 @@ func BuildRegistrationRequest(mcc, mnc, msin string) ([]byte, error) {
 	msg = append(msg, byte(len(suci)>>8), byte(len(suci))) // độ dài 2 byte
 	msg = append(msg, suci...)
 
+	// --- (chỉ bản đầy đủ) 5GMM capability, IEI 0x10: 1 byte, 00 = không có tính năng đặc biệt ---
+	// Các IE tuỳ chọn phải đúng THỨ TỰ trong bảng TS 24.501 §8.2.6.1: 10 đứng trước 2E.
+	if full {
+		msg = append(msg, 0x10, 0x01, 0x00)
+	}
+
 	// --- IE 4 (tuỳ chọn): UE security capability, IEI 0x2E ---
 	// F0 = hỗ trợ thuật toán số 0,1,2,3. Lần lượt: 5G-EA, 5G-IA, EEA (4G), EIA (4G)
 	msg = append(msg, IEIUESecurityCap, 0x04, 0xF0, 0xF0, 0xF0, 0xF0)
+
+	// --- (chỉ bản đầy đủ) Requested NSSAI, IEI 0x2F: danh sách slice, mỗi slice dạng LV ---
+	//   2F 05 | 04 01 01 02 03   = 1 slice: dài 4, SST 1, SD 010203
+	if full {
+		msg = append(msg, 0x2F, 0x05, 0x04, 0x01, 0x01, 0x02, 0x03)
+	}
 
 	return msg, nil
 }
@@ -100,6 +117,7 @@ func MessageName(nasPdu []byte) string {
 		0x44: "Registration reject", 0x56: "Authentication request", 0x57: "Authentication response",
 		0x58: "Authentication reject", 0x59: "Authentication failure", 0x5D: "Security mode command",
 		0x5E: "Security mode complete", 0x5B: "Identity request", 0x5C: "Identity response",
+		0x54: "Configuration update command", 0x67: "UL NAS transport", 0x68: "DL NAS transport",
 	}
 	if n, ok := names[nasPdu[2]]; ok {
 		return fmt.Sprintf("%s (0x%02X)", n, nasPdu[2])
