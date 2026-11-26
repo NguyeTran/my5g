@@ -10,6 +10,7 @@ import (
 	"github.com/ishidawataru/sctp"
 
 	"my5g/internal/gnb"
+	"my5g/internal/nas"
 	"my5g/internal/ue"
 )
 
@@ -36,11 +37,15 @@ const (
 var (
 	xnAfter = flag.Int("ho", 0, "tự động Xn handover sang gNB2 sau N giây")
 	n2After = flag.Int("n2", 0, "tự động N2 handover sang gNB2 sau N giây")
+	sliceSD = flag.String("sd", "010203", "SD của slice (SST 1): 010203 → UPF1, 112233 → UPF2 / mini-UPF")
 	quitAft = flag.Int("quit", 0, "tự động giải phóng phiên + huỷ đăng ký rồi thoát sau N giây")
 )
 
 func main() {
 	flag.Parse()
+	if sd, err := hex.DecodeString(*sliceSD); err == nil && len(sd) == 3 {
+		nas.SliceSD = sd
+	}
 	k, _ := hex.DecodeString(keyK)
 	op, _ := hex.DecodeString(keyOP)
 

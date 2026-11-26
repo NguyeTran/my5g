@@ -11,6 +11,9 @@ const (
 	IEIUESecurityCap = 0x2E // IEI của UE security capability
 )
 
+// SliceSD: SD của slice UE xin (SST luôn 1). Mặc định 010203 (→ UPF1); cờ -sd 112233 chọn slice của UPF2.
+var SliceSD = []byte{0x01, 0x02, 0x03}
+
 // EncodePLMN mã hoá MCC/MNC thành 3 byte BCD.
 // Mỗi chữ số chiếm nửa byte, chữ số đứng trước nằm ở nửa thấp.
 // MNC 2 chữ số thì chữ số thứ 3 thay bằng F.   208/93 → 02 F8 39
@@ -93,7 +96,8 @@ func BuildRegistrationRequest(mcc, mnc, msin string, full bool) ([]byte, error) 
 	// --- (chỉ bản đầy đủ) Requested NSSAI, IEI 0x2F: danh sách slice, mỗi slice dạng LV ---
 	//   2F 05 | 04 01 01 02 03   = 1 slice: dài 4, SST 1, SD 010203
 	if full {
-		msg = append(msg, 0x2F, 0x05, 0x04, 0x01, 0x01, 0x02, 0x03)
+		msg = append(msg, 0x2F, 0x05, 0x04, 0x01)
+		msg = append(msg, SliceSD...)
 	}
 
 	return msg, nil

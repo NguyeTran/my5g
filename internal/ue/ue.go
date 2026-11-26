@@ -207,7 +207,7 @@ func (u *UE) RequestPduSession() {
 	const psi, pti = 1, 1
 	sm := nas.BuildPduSessionEstablishmentRequest(psi, pti)
 	fmt.Printf("[UE ]   Thư 5GSM: %s: % X\n", nas.SMMessageName(sm), sm)
-	ul := nas.BuildULNasTransport(psi, sm, 0x01, []byte{0x01, 0x02, 0x03}, "internet")
+	ul := nas.BuildULNasTransport(psi, sm, 0x01, nas.SliceSD, "internet")
 	u.sendProtected(ul, nas.SecHeaderIntegrityCiphered)
 }
 
