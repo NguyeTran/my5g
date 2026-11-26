@@ -78,6 +78,12 @@ func SMMessageName(sm []byte) string {
 		return "PDU session establishment accept (0xC2)"
 	case MsgPduEstReject:
 		return "PDU session establishment reject (0xC3)"
+	case MsgPduRelRequest:
+		return "PDU session release request (0xD1)"
+	case MsgPduRelCommand:
+		return "PDU session release command (0xD3)"
+	case MsgPduRelComplete:
+		return "PDU session release complete (0xD4)"
 	}
 	return fmt.Sprintf("5GSM message type 0x%02X", sm[3])
 }

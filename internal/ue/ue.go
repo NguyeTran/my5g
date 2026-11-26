@@ -37,6 +37,31 @@ type UE struct {
 	DataUp   chan []byte // gói IP UE → gNB (thay cho sóng radio, chiều lên)
 	DataDown chan []byte // gói IP gNB → UE (chiều xuống)
 	tun      *os.File    // interface uesimtun0 (Module 11)
+
+	// Module 13: kết thúc vòng đời
+	GUTI        []byte // 5G-GUTI mạng cấp trong Registration Accept (danh tính tạm, dùng khi huỷ đăng ký)
+	PduReleased bool   // đã nhận PDU session release command
+}
+
+const ptiRelease = 2 // số giao dịch (PTI) cho thủ tục giải phóng phiên
+
+// ReleasePduSession (Module 13): UE xin giải phóng PDU Session 1.
+func (u *UE) ReleasePduSession() {
+	sm := nas.BuildPduSessionReleaseRequest(1, ptiRelease)
+	fmt.Printf("[UE ] Thư 5GSM: PDU session release request (0xD1): % X\n", sm)
+	u.sendProtected(nas.BuildULNasTransportSM(1, sm), nas.SecHeaderIntegrityCiphered)
+}
+
+// Deregister (Module 13): UE xin huỷ đăng ký khỏi mạng (không phải tắt nguồn, nên chờ Accept).
+func (u *UE) Deregister() {
+	id := u.GUTI
+	kind := "5G-GUTI"
+	if id == nil {
+		id, kind = nas.SUCIFromRegRequest(u.regRequest), "SUCI"
+	}
+	msg := nas.BuildDeregistrationRequest(u.NgKSI, id)
+	fmt.Printf("[UE ] Deregistration request, danh tính %s: % X\n", kind, msg)
+	u.sendProtected(msg, nas.SecHeaderIntegrityCiphered)
 }
 
 func New(mcc, mnc, msin string, k, op []byte) *UE {
@@ -105,7 +130,11 @@ func (u *UE) Handle(msg []byte) error {
 	case nas.MsgAuthRequest:
 		return u.HandleAuthRequest(plain)
 	case nas.MsgRegAccept:
-		return u.handleRegistrationAccept()
+		return u.handleRegistrationAccept(plain)
+	case nas.MsgDeregAcceptUE: // Module 13
+		u.Registered = false
+		fmt.Println("[UE ]   👋 ĐÃ HUỶ ĐĂNG KÝ (Deregistration accept)")
+		return nil
 	case 0x44: // Registration reject: byte thứ 4 là mã lỗi 5GMM cause (TS 24.501 §9.11.3.2)
 		cause := byte(0)
 		if len(plain) > 3 {
@@ -162,9 +191,10 @@ func (u *UE) handleSecurityModeCommand(msg []byte) error {
 }
 
 // ===== Module 5: Registration Accept → Complete, rồi tự xin PDU Session =====
-func (u *UE) handleRegistrationAccept() error {
+func (u *UE) handleRegistrationAccept(plain []byte) error {
 	u.Registered = true
-	fmt.Println("[UE ]   🎉 ĐĂNG KÝ THÀNH CÔNG (Registration accept)")
+	u.GUTI = nas.ParseGUTI(plain) // Module 13: nhớ danh tính tạm để dùng khi huỷ đăng ký
+	fmt.Printf("[UE ]   🎉 ĐĂNG KÝ THÀNH CÔNG (Registration accept), 5G-GUTI: % X\n", u.GUTI)
 	u.sendProtected(nas.BuildRegistrationComplete(), nas.SecHeaderIntegrityCiphered)
 
 	// Module 6: điện thoại thật cũng tự xin kết nối dữ liệu ngay sau khi đăng ký xong
@@ -198,6 +228,21 @@ func (u *UE) handleDLNasTransport(plain []byte) error {
 		u.IP = acc.IP
 		fmt.Printf("[UE ]   🌐 PDU Session %d: IP của UE = %s (loại %d = IPv4, SSC mode %d)\n",
 			acc.SessionID, acc.IP, acc.SessionType, acc.SSCMode)
+	}
+	// Module 13: mạng đồng ý giải phóng phiên → UE xác nhận đã giải phóng
+	if len(sm) > 3 && sm[3] == nas.MsgPduRelCommand {
+		cause := byte(0)
+		if len(sm) > 4 {
+			cause = sm[4]
+		}
+		u.PduReleased = true
+		u.PduAccept = nil
+		fmt.Printf("[UE ]   PDU session release command, 5GSM cause #%d → gửi Release complete\n", cause)
+		u.sendProtected(nas.BuildULNasTransportSM(sm[1], nas.BuildPduSessionReleaseComplete(sm[1], sm[2])),
+			nas.SecHeaderIntegrityCiphered)
+	}
+	if len(sm) > 3 && sm[3] == nas.MsgPduRelReject {
+		fmt.Println("[UE ]   ❌ PDU session release reject")
 	}
 	return nil
 }

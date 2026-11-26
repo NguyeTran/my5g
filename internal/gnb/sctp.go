@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"unsafe"
 
 	"github.com/ishidawataru/sctp"
 )
@@ -40,6 +41,11 @@ func DialAMFFrom(localIP, amfIP string, port int) (*sctp.SCTPConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("không kết nối được AMF %s:%d: %w", amfIP, port, err)
 	}
+
+	// Tắt Nagle (SCTP_NODELAY): gửi bản tin ngay, không chờ gom với bản tin trước còn chưa được xác nhận.
+	// Không tắt thì hai bản tin liên tiếp (vd HandoverRequestAcknowledge rồi HandoverNotify) bị trễ ~200 ms.
+	one := int32(1)
+	conn.Setsockopt(sctp.SCTP_NODELAY, uintptr(unsafe.Pointer(&one)), unsafe.Sizeof(one))
 
 	info := &sctp.SndRcvInfo{Stream: 0, PPID: ppidNetworkOrder(ngapPPID)}
 	if err := conn.SetDefaultSentParam(info); err != nil {

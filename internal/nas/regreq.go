@@ -118,6 +118,7 @@ func MessageName(nasPdu []byte) string {
 		0x58: "Authentication reject", 0x59: "Authentication failure", 0x5D: "Security mode command",
 		0x5E: "Security mode complete", 0x5B: "Identity request", 0x5C: "Identity response",
 		0x54: "Configuration update command", 0x67: "UL NAS transport", 0x68: "DL NAS transport",
+		0x45: "Deregistration request", 0x46: "Deregistration accept",
 	}
 	if n, ok := names[nasPdu[2]]; ok {
 		return fmt.Sprintf("%s (0x%02X)", n, nasPdu[2])

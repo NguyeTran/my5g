@@ -27,6 +27,16 @@ type Msg struct {
 	RanUeID     int64
 	NasPdu      []byte
 	PDUSessions []PDUSessionSetup
+	Raw         []byte // bản tin gốc, để hàm đọc chuyên biệt (handover) đọc tiếp
+}
+
+// Tên trả lời (SuccessfulOutcome / UnsuccessfulOutcome) theo mã thủ tục, dùng khi chờ kết quả.
+var outcomeNames = map[int64][2]string{
+	ngapType.ProcedureCodePathSwitchRequest:          {"PathSwitchRequestAcknowledge", "PathSwitchRequestFailure"},
+	ngapType.ProcedureCodeHandoverPreparation:        {"HandoverCommand", "HandoverPreparationFailure"},
+	ngapType.ProcedureCodeNGSetup:                    {"NGSetupResponse", "NGSetupFailure"},
+	ngapType.ProcedureCodeHandoverCancel:             {"HandoverCancelAcknowledge", ""},
+	ngapType.ProcedureCodeHandoverResourceAllocation: {"HandoverRequestAcknowledge", "HandoverFailure"},
 }
 
 // Parse giải mã 1 bản tin NGAP AMF gửi xuống và lấy các ô gNB cần.
@@ -35,11 +45,35 @@ func Parse(data []byte) (*Msg, error) {
 	if err != nil {
 		return nil, fmt.Errorf("không giải mã được NGAP: %w", err)
 	}
-	if pdu.Present != ngapType.NGAPPDUPresentInitiatingMessage {
-		return &Msg{Name: fmt.Sprintf("NGAP PDU loại %d", pdu.Present)}, nil
+	switch pdu.Present {
+	case ngapType.NGAPPDUPresentSuccessfulOutcome, ngapType.NGAPPDUPresentUnsuccessfulOutcome:
+		var code int64
+		k := 0
+		if pdu.SuccessfulOutcome != nil {
+			code = pdu.SuccessfulOutcome.ProcedureCode.Value
+		} else {
+			code = pdu.UnsuccessfulOutcome.ProcedureCode.Value
+			k = 1
+		}
+		name := fmt.Sprintf("Outcome thủ tục %d", code)
+		if n, ok := outcomeNames[code]; ok && n[k] != "" {
+			name = n[k]
+		}
+		m := &Msg{Name: name, Raw: data}
+		if code == ngapType.ProcedureCodeHandoverPreparation && pdu.SuccessfulOutcome != nil {
+			for _, ie := range pdu.SuccessfulOutcome.Value.HandoverCommand.ProtocolIEs.List {
+				switch ie.Id.Value {
+				case ngapType.ProtocolIEIDAMFUENGAPID:
+					m.AmfUeID = ie.Value.AMFUENGAPID.Value
+				case ngapType.ProtocolIEIDRANUENGAPID:
+					m.RanUeID = ie.Value.RANUENGAPID.Value
+				}
+			}
+		}
+		return m, nil
 	}
 	im := pdu.InitiatingMessage
-	m := &Msg{}
+	m := &Msg{Raw: data}
 
 	switch im.ProcedureCode.Value {
 	case ngapType.ProcedureCodeDownlinkNASTransport:
@@ -89,6 +123,58 @@ func Parse(data []byte) (*Msg, error) {
 			}
 		}
 
+	case ngapType.ProcedureCodeUEContextRelease: // Module 13: AMF bảo gNB xoá context UE
+		m.Name = "UEContextReleaseCommand"
+		for _, ie := range im.Value.UEContextReleaseCommand.ProtocolIEs.List {
+			if ie.Id.Value == ngapType.ProtocolIEIDUENGAPIDs && ie.Value.UENGAPIDs != nil {
+				ids := ie.Value.UENGAPIDs
+				if ids.UENGAPIDPair != nil {
+					m.AmfUeID = ids.UENGAPIDPair.AMFUENGAPID.Value
+					m.RanUeID = ids.UENGAPIDPair.RANUENGAPID.Value
+				} else if ids.AMFUENGAPID != nil {
+					m.AmfUeID = ids.AMFUENGAPID.Value
+				}
+			}
+		}
+
+	case ngapType.ProcedureCodePDUSessionResourceRelease: // Module 13: AMF bảo gNB gỡ đường hầm của phiên
+		m.Name = "PDUSessionResourceReleaseCommand"
+		for _, ie := range im.Value.PDUSessionResourceReleaseCommand.ProtocolIEs.List {
+			switch ie.Id.Value {
+			case ngapType.ProtocolIEIDAMFUENGAPID:
+				m.AmfUeID = ie.Value.AMFUENGAPID.Value
+			case ngapType.ProtocolIEIDRANUENGAPID:
+				m.RanUeID = ie.Value.RANUENGAPID.Value
+			case ngapType.ProtocolIEIDNASPDU:
+				m.NasPdu = ie.Value.NASPDU.Value
+			case ngapType.ProtocolIEIDPDUSessionResourceToReleaseListRelCmd:
+				for _, it := range ie.Value.PDUSessionResourceToReleaseListRelCmd.List {
+					m.PDUSessions = append(m.PDUSessions, PDUSessionSetup{ID: it.PDUSessionID.Value})
+				}
+			}
+		}
+
+	case ngapType.ProcedureCodeHandoverResourceAllocation: // N2 handover: AMF hỏi gNB đích có nhận UE không
+		m.Name = "HandoverRequest"
+		for _, ie := range im.Value.HandoverRequest.ProtocolIEs.List {
+			switch ie.Id.Value {
+			case ngapType.ProtocolIEIDAMFUENGAPID:
+				m.AmfUeID = ie.Value.AMFUENGAPID.Value
+			case ngapType.ProtocolIEIDPDUSessionResourceSetupListHOReq:
+				for _, it := range ie.Value.PDUSessionResourceSetupListHOReq.List {
+					s := &PDUSessionSetup{ID: it.PDUSessionID.Value}
+					// HandoverRequestTransfer chính là một PDUSessionResourceSetupRequestTransfer (TS 38.413 §9.3.4.1)
+					if err := parseSetupTransfer(it.HandoverRequestTransfer, s); err != nil {
+						return nil, err
+					}
+					m.PDUSessions = append(m.PDUSessions, *s)
+				}
+			}
+		}
+
+	case ngapType.ProcedureCodePaging:
+		m.Name = "Paging"
+
 	default:
 		m.Name = fmt.Sprintf("InitiatingMessage thủ tục %d", im.ProcedureCode.Value)
 	}
@@ -103,9 +189,17 @@ func parseSetupItem(item ngapType.PDUSessionResourceSetupItemSUReq) (*PDUSession
 		s.NasPdu = item.PDUSessionNASPDU.Value
 	}
 
+	if err := parseSetupTransfer(item.PDUSessionResourceSetupRequestTransfer, s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// parseSetupTransfer giải mã PDUSessionResourceSetupRequestTransfer: đầu hầm UPF, QFI, loại phiên.
+func parseSetupTransfer(b []byte, s *PDUSessionSetup) error {
 	var t ngapType.PDUSessionResourceSetupRequestTransfer
-	if err := aper.UnmarshalWithParams(item.PDUSessionResourceSetupRequestTransfer, &t, "valueExt"); err != nil {
-		return nil, fmt.Errorf("không giải mã được SetupRequestTransfer: %w", err)
+	if err := aper.UnmarshalWithParams(b, &t, "valueExt"); err != nil {
+		return fmt.Errorf("không giải mã được SetupRequestTransfer: %w", err)
 	}
 	for _, ie := range t.ProtocolIEs.List {
 		switch ie.Id.Value {
@@ -121,7 +215,7 @@ func parseSetupItem(item ngapType.PDUSessionResourceSetupItemSUReq) (*PDUSession
 			s.PDUType = int64(ie.Value.PDUSessionType.Value)
 		}
 	}
-	return s, nil
+	return nil
 }
 
 // BuildInitialContextSetupResponse: gNB báo "đã lưu context của UE" (Module 5, TS 38.413 §9.2.2.2).

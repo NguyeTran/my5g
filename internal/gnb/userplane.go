@@ -18,6 +18,7 @@ import (
 type UserPlane struct {
 	mu     sync.Mutex
 	active *leg
+	legs   map[string]*leg
 	down   chan<- []byte
 }
 
@@ -30,10 +31,21 @@ type leg struct {
 }
 
 func NewUserPlane(down chan<- []byte) *UserPlane {
-	return &UserPlane{down: down}
+	return &UserPlane{down: down, legs: map[string]*leg{}}
 }
 
-// AddLeg mở UDP 2152 trên IP N3 của gNB trong t, bắt đầu nhận downlink, và chuyển chiều lên sang chân này.
+// Use chuyển chiều lên sang chân có tên name (UE đã sang gNB đó).
+func (p *UserPlane) Use(name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l, ok := p.legs[name]; ok {
+		p.active = l
+		fmt.Printf("[UP ] Chiều lên giờ đi qua %s\n", name)
+	}
+}
+
+// AddLeg mở UDP 2152 trên IP N3 của gNB trong t và bắt đầu nhận downlink.
+// Chân đầu tiên tự thành chân đang dùng; các chân sau phải gọi Use (lúc UE thật sự sang trạm đó).
 func (p *UserPlane) AddLeg(name string, t Tunnel) error {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: t.GnbIP, Port: gtp.Port})
 	if err != nil {
@@ -45,7 +57,10 @@ func (p *UserPlane) AddLeg(name string, t Tunnel) error {
 	}
 	go p.downlink(l)
 	p.mu.Lock()
-	p.active = l
+	p.legs[name] = l
+	if p.active == nil {
+		p.active = l
+	}
 	p.mu.Unlock()
 	fmt.Printf("[%s] GTP-U sẵn sàng: nghe %s:%d (DL TEID 0x%08X), gửi tới %s (UL TEID 0x%08X)\n",
 		name, t.GnbIP, gtp.Port, t.DlTEID, l.upf, t.UlTEID)
