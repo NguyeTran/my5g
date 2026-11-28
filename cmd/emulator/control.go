@@ -1,11 +1,11 @@
 package main
 
-// Sau khi có PDU Session: mặt dữ liệu (Module 10–11), handover Xn/N2 (Module 12) và
-// giải phóng phiên + huỷ đăng ký (Module 13).
+// After the PDU Session is up: data plane (Modules 10–11), Xn/N2 handover (Module 12) and
+// PDU Session release + deregistration (Module 13).
 //
-// Từ đây có thể có HAI gNB cùng nói chuyện với AMF, nên mỗi gNB có một "ranCtx":
-// kết nối SCTP riêng, goroutine đọc riêng đổ bản tin vào channel rx, và hai số hiệu UE riêng.
-// Một vòng lặp điều khiển duy nhất (runControl) vừa nhận lệnh gõ phím, vừa xử lý bản tin từ cả hai gNB.
+// From here on TWO gNBs may talk to the AMF at the same time, so each gNB has its own "ranCtx":
+// a dedicated SCTP association, a reader goroutine feeding messages into channel rx, and its own pair of UE IDs.
+// A single control loop (runControl) handles both user commands and messages from both gNBs.
 
 import (
 	"bufio"
@@ -23,18 +23,18 @@ import (
 	"my5g/internal/ue"
 )
 
-// ranCtx: một gNB và "danh phận" của UE trên gNB đó.
+// ranCtx: one gNB and the UE's identity on that gNB.
 type ranCtx struct {
 	name    string
 	conn    *sctp.SCTPConn
 	rx      chan []byte
-	amfUeID int64 // số hiệu AMF đặt cho UE khi UE ở gNB này
-	ranUeID int64 // số hiệu gNB này đặt cho UE
+	amfUeID int64 // AMF-UE-NGAP-ID assigned by the AMF while the UE is served by this gNB
+	ranUeID int64 // RAN-UE-NGAP-ID assigned to the UE by this gNB
 }
 
 func newRan(name string, conn *sctp.SCTPConn, amfUeID, ranUeID int64) *ranCtx {
 	r := &ranCtx{name: name, conn: conn, rx: make(chan []byte, 32), amfUeID: amfUeID, ranUeID: ranUeID}
-	go func() { // goroutine đọc: mỗi bản tin NGAP đến → đổ vào r.rx
+	go func() { // reader goroutine: every incoming NGAP message → r.rx
 		buf := make([]byte, 65535)
 		for {
 			n, err := conn.Read(buf)
@@ -57,14 +57,14 @@ func (r *ranCtx) send(b []byte, what string) {
 var (
 	u      *ue.UE
 	up     *gnb.UserPlane
-	tun0   gnb.Tunnel // đường hầm ban đầu (ở gNB1)
+	tun0   gnb.Tunnel // initial tunnel (on gNB1)
 	r1, r2 *ranCtx    // gNB1, gNB2
-	active *ranCtx    // gNB đang phục vụ UE: thư NAS của UE đi qua gNB này
+	active *ranCtx    // gNB currently serving the UE: UE NAS messages are relayed through it
 )
 
 func rxOf(r *ranCtx) chan []byte {
 	if r == nil {
-		return nil // channel nil: select không bao giờ chọn nhánh này
+		return nil // nil channel: select never picks this case
 	}
 	return r.rx
 }
@@ -74,7 +74,7 @@ func runControl(conn *sctp.SCTPConn, amfUeID int64, tunnel gnb.Tunnel, theUE *ue
 	r1 = newRan("gNB1", conn, amfUeID, ranUeID)
 	active = r1
 
-	// ----- Module 10–11: mặt dữ liệu -----
+	// ----- Modules 10–11: data plane -----
 	up = gnb.NewUserPlane(u.DataDown)
 	if err := up.AddLeg("gNB1", tunnel); err != nil {
 		fmt.Println("❌", err)
@@ -87,7 +87,7 @@ func runControl(conn *sctp.SCTPConn, amfUeID int64, tunnel gnb.Tunnel, theUE *ue
 	}
 	defer u.StopDataPlane()
 
-	// ----- Lệnh: gõ phím, hẹn giờ, Ctrl+C -----
+	// ----- Commands: keyboard input, timers, Ctrl+C -----
 	cmds := make(chan string, 4)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
@@ -107,8 +107,8 @@ func runControl(conn *sctp.SCTPConn, amfUeID int64, tunnel gnb.Tunnel, theUE *ue
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; cmds <- "q" }()
 
-	fmt.Printf("\n🚀 Mở Terminal khác và chạy:  ping -I %s 8.8.8.8\n", ue.TunName)
-	fmt.Println("   Lệnh: h = Xn handover | n = N2 handover | r = giải phóng PDU Session | d = huỷ đăng ký | q = thoát (Ctrl+C cũng được)")
+	fmt.Printf("\n🚀 Open another terminal and run:  ping -I %s 8.8.8.8\n", ue.TunName)
+	fmt.Println("   Commands: h = Xn handover | n = N2 handover | r = release PDU Session | d = deregister | q = quit (Ctrl+C also works)")
 
 	handedOver := false
 	for {
@@ -117,7 +117,7 @@ func runControl(conn *sctp.SCTPConn, amfUeID int64, tunnel gnb.Tunnel, theUE *ue
 			switch c {
 			case "h", "n":
 				if handedOver {
-					fmt.Println("(đã handover sang gNB2 rồi)")
+					fmt.Println("(already handed over to gNB2)")
 					continue
 				}
 				var err error
@@ -136,15 +136,15 @@ func runControl(conn *sctp.SCTPConn, amfUeID int64, tunnel gnb.Tunnel, theUE *ue
 			case "d":
 				deregister()
 			case "q":
-				// Thoát đúng cách: trả phiên, huỷ đăng ký → core không còn giữ context cũ của UE
-				fmt.Println("\n========== THOÁT: giải phóng phiên + huỷ đăng ký ==========")
+				// Graceful exit: release the session and deregister so the core keeps no stale UE context
+				fmt.Println("\n========== EXIT: PDU Session release + deregistration ==========")
 				if u.Registered {
 					if u.PduAccept != nil {
 						releasePdu()
 					}
 					deregister()
 				}
-				fmt.Println("Đang dọn dẹp...")
+				fmt.Println("Cleaning up...")
 				return
 			}
 		case b := <-rxOf(r1):
@@ -165,18 +165,18 @@ func handleBytes(r *ranCtx, b []byte) {
 	handleMsg(r, m)
 }
 
-// handleMsg: phần việc chung của gNB khi nhận một bản tin không ai đang chờ.
+// handleMsg: common gNB handling for a message nobody is currently waiting for.
 func handleMsg(r *ranCtx, m *gnb.Msg) {
 	switch m.Name {
-	case "UEContextReleaseCommand": // AMF bảo xoá context UE (sau huỷ đăng ký / ở gNB nguồn sau N2 handover)
+	case "UEContextReleaseCommand": // AMF orders UE context removal (after deregistration / at the source gNB after N2 handover)
 		amfID, ranID := r.amfUeID, r.ranUeID
-		if m.AmfUeID != 0 { // dùng đúng cặp số hiệu AMF ghi trong lệnh
+		if m.AmfUeID != 0 { // use exactly the ID pair given in the command
 			amfID, ranID = m.AmfUeID, m.RanUeID
 		}
 		if b, err := gnb.BuildUEContextReleaseComplete(amfID, ranID); err == nil {
 			r.send(b, "UEContextReleaseComplete")
 		}
-	case "PDUSessionResourceReleaseCommand": // AMF bảo gỡ đường hầm của phiên
+	case "PDUSessionResourceReleaseCommand": // AMF orders the session tunnel to be torn down
 		for _, s := range m.PDUSessions {
 			if b, err := gnb.BuildPDUSessionResourceReleaseResponse(r.amfUeID, r.ranUeID, s.ID); err == nil {
 				r.send(b, fmt.Sprintf("PDUSessionResourceReleaseResponse (PDU Session %d)", s.ID))
@@ -191,7 +191,7 @@ func handleMsg(r *ranCtx, m *gnb.Msg) {
 	flushUE()
 }
 
-// flushUE: gửi mọi thư UE vừa sinh ra lên AMF, qua gNB đang phục vụ UE.
+// flushUE: sends every message the UE just produced to the AMF, via the serving gNB.
 func flushUE() {
 	for len(u.ToGnb) > 0 {
 		if b, err := gnb.BuildUplinkNASTransport(active.amfUeID, active.ranUeID, <-u.ToGnb); err == nil {
@@ -200,7 +200,7 @@ func flushUE() {
 	}
 }
 
-// waitFor chờ một trong các bản tin names (từ gNB nào cũng được); bản tin khác thì xử lý như thường.
+// waitFor waits for one of the given messages (from any gNB); other messages are handled as usual.
 func waitFor(timeout time.Duration, names ...string) (*ranCtx, *gnb.Msg, error) {
 	deadline := time.After(timeout)
 	for {
@@ -212,7 +212,7 @@ func waitFor(timeout time.Duration, names ...string) (*ranCtx, *gnb.Msg, error) 
 		case b = <-rxOf(r2):
 			r = r2
 		case <-deadline:
-			return nil, nil, fmt.Errorf("hết %v mà chưa nhận %v", timeout, names)
+			return nil, nil, fmt.Errorf("timed out after %v waiting for %v", timeout, names)
 		}
 		m, err := gnb.Parse(b)
 		if err != nil {
@@ -229,7 +229,7 @@ func waitFor(timeout time.Duration, names ...string) (*ranCtx, *gnb.Msg, error) 
 	}
 }
 
-// bringUpGnb2: gNB2 mở SCTP từ IP riêng và làm NG Setup (gNB-ID 2), rồi mới tham gia handover.
+// bringUpGnb2: gNB2 opens SCTP from its own IP and performs NG Setup (gNB-ID 2) before taking part in handover.
 func bringUpGnb2() error {
 	if r2 != nil {
 		return nil
@@ -246,20 +246,20 @@ func bringUpGnb2() error {
 	if err := gnb.HandleNGSetupReply(readNGAP(conn2)); err != nil {
 		return err
 	}
-	fmt.Println("[gNB2] NG Setup xong (gNB-ID 2)")
+	fmt.Println("[gNB2] NG Setup complete (gNB-ID 2)")
 	r2 = newRan("gNB2", conn2, 0, 0)
 	return nil
 }
 
-// ===== Module 12a: Xn handover (gNB đích báo AMF bằng PathSwitchRequest) =====
+// ===== Module 12a: Xn handover (target gNB notifies the AMF with PathSwitchRequest) =====
 func xnHandover() error {
 	fmt.Println("\n========== XN HANDOVER: gNB1 → gNB2 ==========")
 	if err := bringUpGnb2(); err != nil {
 		return err
 	}
-	start := time.Now() // đo từ lúc bắt đầu thủ tục (sau khi gNB2 đã lên mạng), giống N2
-	// (Trên Xn, gNB1 đã bàn giao UE cho gNB2.) gNB2 tự cấp số hiệu UE và DL TEID,
-	// mở chân GTP-U mới; UE đã ở gNB2 nên chiều lên đi qua gNB2 ngay.
+	start := time.Now() // measured from the start of the procedure (after gNB2 is up), same as N2
+	// (Over Xn, gNB1 has already handed the UE over to gNB2.) gNB2 allocates its own UE ID and DL TEID
+	// and opens a new GTP-U leg; the UE is already on gNB2, so uplink goes through gNB2 immediately.
 	t2 := tun0
 	t2.GnbIP = net.ParseIP(gnb2IP)
 	t2.DlTEID = 0x100
@@ -273,7 +273,7 @@ func xnHandover() error {
 	if err != nil {
 		return err
 	}
-	r2.send(ps, fmt.Sprintf("PathSwitchRequest (Source AMF-UE-NGAP-ID=%d, DL mới %s TEID 0x%08X)",
+	r2.send(ps, fmt.Sprintf("PathSwitchRequest (Source AMF-UE-NGAP-ID=%d, new DL %s TEID 0x%08X)",
 		r1.amfUeID, gnb2IP, t2.DlTEID))
 
 	_, m, err := waitFor(5*time.Second, "PathSwitchRequestAcknowledge", "PathSwitchRequestFailure")
@@ -288,16 +288,16 @@ func xnHandover() error {
 	for _, s := range res.Ul {
 		if s.UpfIP != nil {
 			up.SetUplink(s.UpfIP, s.UlTEID)
-			fmt.Printf("[gNB2]   PDU Session %d: uplink tới UPF %s, UL TEID 0x%08X\n", s.ID, s.UpfIP, s.UlTEID)
+			fmt.Printf("[gNB2]   PDU Session %d: uplink to UPF %s, UL TEID 0x%08X\n", s.ID, s.UpfIP, s.UlTEID)
 		}
 	}
 	active = r2
-	fmt.Printf("✅ XN HANDOVER XONG sau %v (AMF-UE-NGAP-ID=%d, NCC=%d). UE giữ IP, dữ liệu qua gNB2.\n",
+	fmt.Printf("✅ XN HANDOVER COMPLETE in %v (AMF-UE-NGAP-ID=%d, NCC=%d). UE keeps its IP, data now flows via gNB2.\n",
 		time.Since(start).Round(time.Millisecond), res.AmfUeID, res.NCC)
 	return nil
 }
 
-// ===== Module 12b: N2 handover (AMF điều phối từ đầu) =====
+// ===== Module 12b: N2 handover (coordinated by the AMF from the start) =====
 func n2Handover() error {
 	fmt.Println("\n========== N2 HANDOVER: gNB1 → gNB2 ==========")
 	if err := bringUpGnb2(); err != nil {
@@ -305,26 +305,26 @@ func n2Handover() error {
 	}
 	start := time.Now()
 
-	// 1. gNB1 (nguồn) xin chuyển UE sang gNB-ID 2
+	// 1. gNB1 (source) requests handover of the UE to gNB-ID 2
 	b, err := gnb.BuildHandoverRequired(r1.amfUeID, r1.ranUeID, 2, gnb.NRCellID2(), tun0)
 	if err != nil {
 		return err
 	}
-	r1.send(b, "HandoverRequired (đích: gNB-ID 2, cell 0x000000020)")
+	r1.send(b, "HandoverRequired (target: gNB-ID 2, cell 0x000000020)")
 
-	// 2. AMF hỏi gNB2: HandoverRequest (kèm đầu hầm UPF cho gNB2)
+	// 2. AMF asks gNB2: HandoverRequest (carrying the UPF tunnel endpoint for gNB2)
 	_, m, err := waitFor(5*time.Second, "HandoverRequest", "HandoverPreparationFailure")
 	if err != nil {
 		return err
 	}
 	if m.Name != "HandoverRequest" || len(m.PDUSessions) == 0 {
-		return fmt.Errorf("AMF từ chối: %s", m.Name)
+		return fmt.Errorf("rejected by AMF: %s", m.Name)
 	}
 	s := m.PDUSessions[0]
-	fmt.Printf("[gNB2]   AMF-UE-NGAP-ID mới=%d; PDU Session %d: UPF %s, UL TEID 0x%08X, QFI %v\n",
+	fmt.Printf("[gNB2]   new AMF-UE-NGAP-ID=%d; PDU Session %d: UPF %s, UL TEID 0x%08X, QFI %v\n",
 		m.AmfUeID, s.ID, s.UpfIP, s.UlTEID, s.QFIs)
 
-	// 3. gNB2 nhận UE: cấp số hiệu + DL TEID, mở chân GTP-U (CHƯA dùng: UE vẫn ở gNB1)
+	// 3. gNB2 admits the UE: allocates an ID + DL TEID, opens a GTP-U leg (NOT used yet: the UE is still on gNB1)
 	t2 := tun0
 	t2.GnbIP = net.ParseIP(gnb2IP)
 	t2.DlTEID = 0x200
@@ -339,45 +339,45 @@ func n2Handover() error {
 	if b, err = gnb.BuildHandoverRequestAcknowledge(r2.amfUeID, r2.ranUeID, t2); err != nil {
 		return err
 	}
-	r2.send(b, fmt.Sprintf("HandoverRequestAcknowledge (DL mới %s TEID 0x%08X)", gnb2IP, t2.DlTEID))
+	r2.send(b, fmt.Sprintf("HandoverRequestAcknowledge (new DL %s TEID 0x%08X)", gnb2IP, t2.DlTEID))
 
-	// 4. AMF bảo gNB1: HandoverCommand → gNB1 ra lệnh UE sang gNB2 (qua radio, ở đây giả lập)
+	// 4. AMF tells gNB1: HandoverCommand → gNB1 orders the UE to move to gNB2 (over the radio, emulated here)
 	if _, m, err = waitFor(5*time.Second, "HandoverCommand", "HandoverPreparationFailure"); err != nil {
 		return err
 	}
 	if m.Name != "HandoverCommand" {
-		return fmt.Errorf("AMF từ chối: %s", m.Name)
+		return fmt.Errorf("rejected by AMF: %s", m.Name)
 	}
-	fmt.Println("[gNB1]   (RRC) bảo UE chuyển sang gNB2")
+	fmt.Println("[gNB1]   (RRC) instructing the UE to move to gNB2")
 	up.Use("gNB2")
 	active = r2
 
-	// 5. UE đã tới gNB2: HandoverNotify → AMF/SMF chuyển downlink sang gNB2
+	// 5. UE has arrived at gNB2: HandoverNotify → AMF/SMF switch the downlink to gNB2
 	if b, err = gnb.BuildHandoverNotify(r2.amfUeID, r2.ranUeID, gnb.NRCellID2()); err != nil {
 		return err
 	}
 	r2.send(b, "HandoverNotify")
 
-	// 6. AMF bảo gNB1 xoá context UE cũ
+	// 6. AMF tells gNB1 to release the old UE context
 	if r, m, err := waitFor(5*time.Second, "UEContextReleaseCommand"); err == nil {
 		handleMsg(r, m)
 	} else {
-		fmt.Println("(chưa thấy UEContextReleaseCommand cho gNB1:", err, ")")
+		fmt.Println("(no UEContextReleaseCommand received for gNB1:", err, ")")
 	}
-	fmt.Printf("✅ N2 HANDOVER XONG sau %v. UE giữ IP, dữ liệu qua gNB2.\n", time.Since(start).Round(time.Millisecond))
+	fmt.Printf("✅ N2 HANDOVER COMPLETE in %v. UE keeps its IP, data now flows via gNB2.\n", time.Since(start).Round(time.Millisecond))
 	return nil
 }
 
-// ===== Module 13a: UE giải phóng PDU Session =====
+// ===== Module 13a: UE-requested PDU Session release =====
 func releasePdu() {
 	if u.PduAccept == nil {
-		fmt.Println("(UE không còn PDU Session nào)")
+		fmt.Println("(the UE has no active PDU Session)")
 		return
 	}
-	fmt.Println("\n========== GIẢI PHÓNG PDU SESSION ==========")
+	fmt.Println("\n========== PDU SESSION RELEASE ==========")
 	u.ReleasePduSession()
 	flushUE()
-	// AMF gửi PDUSessionResourceReleaseCommand (kèm NAS release command) → handleMsg trả lời
+	// AMF sends PDUSessionResourceReleaseCommand (carrying the NAS release command) → answered in handleMsg
 	r, m, err := waitFor(5*time.Second, "PDUSessionResourceReleaseCommand")
 	if err != nil {
 		fmt.Println("❌", err)
@@ -385,24 +385,24 @@ func releasePdu() {
 	}
 	handleMsg(r, m)
 	time.Sleep(300 * time.Millisecond)
-	fmt.Println("✅ ĐÃ GIẢI PHÓNG PDU SESSION")
+	fmt.Println("✅ PDU SESSION RELEASED")
 }
 
-// ===== Module 13b: UE huỷ đăng ký =====
+// ===== Module 13b: UE-originating deregistration =====
 func deregister() {
 	if !u.Registered {
-		fmt.Println("(UE chưa đăng ký)")
+		fmt.Println("(the UE is not registered)")
 		return
 	}
-	fmt.Println("\n========== HUỶ ĐĂNG KÝ (DE-REGISTRATION) ==========")
+	fmt.Println("\n========== DEREGISTRATION ==========")
 	u.Deregister()
 	flushUE()
-	// AMF: Deregistration Accept (trong DownlinkNASTransport) rồi UEContextReleaseCommand
+	// AMF: Deregistration Accept (in DownlinkNASTransport), then UEContextReleaseCommand
 	r, m, err := waitFor(5*time.Second, "UEContextReleaseCommand")
 	if err != nil {
 		fmt.Println("❌", err)
 		return
 	}
 	handleMsg(r, m)
-	fmt.Println("✅ ĐÃ HUỶ ĐĂNG KÝ, gNB đã xoá context UE")
+	fmt.Println("✅ DEREGISTERED, gNB has released the UE context")
 }

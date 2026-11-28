@@ -13,50 +13,50 @@ const (
 	IEIAdditional5GSec = 0x36 // Additional 5G security information
 )
 
-// SecModeCommand: những gì UE cần lấy từ Security mode command (TS 24.501 §8.2.25)
+// SecModeCommand: what the UE needs from a Security Mode Command (TS 24.501 §8.2.25)
 type SecModeCommand struct {
-	CipherAlg      byte // NEA: 0 = NEA0 (không mã hoá), 2 = NEA2 (AES)
+	CipherAlg      byte // NEA: 0 = NEA0 (null ciphering), 2 = NEA2 (AES)
 	IntegAlg       byte // NIA: 2 = NIA2 (AES-CMAC)
 	NgKSI          byte
-	ImeisvRequest  bool // mạng muốn biết IMEISV (số hiệu máy)
-	ResendRegister bool // RINMR: mạng muốn UE gửi lại nguyên Registration Request
+	ImeisvRequest  bool // the network requests the IMEISV (device identity)
+	ResendRegister bool // RINMR: the network wants the UE to resend the full Registration Request
 }
 
-// ParseSecModeCommand đọc bản tin gốc (đã bỏ phần bọc bảo mật):
+// ParseSecModeCommand decodes the plain message (security wrapper already removed):
 //
-//	7E 00 5D | thuật toán | ngKSI | UE security capability (LV) | các IE tuỳ chọn
+//	7E 00 5D | algorithms | ngKSI | UE security capability (LV) | optional IEs
 func ParseSecModeCommand(plain []byte) (*SecModeCommand, error) {
 	if len(plain) < 6 || plain[2] != MsgSecModeCommand {
-		return nil, fmt.Errorf("không phải Security mode command")
+		return nil, fmt.Errorf("not a Security Mode Command")
 	}
 	c := &SecModeCommand{
-		CipherAlg: plain[3] >> 4,   // nửa cao: thuật toán mã hoá
-		IntegAlg:  plain[3] & 0x0F, // nửa thấp: thuật toán chữ ký
+		CipherAlg: plain[3] >> 4,   // high nibble: ciphering algorithm
+		IntegAlg:  plain[3] & 0x0F, // low nibble: integrity algorithm
 		NgKSI:     plain[4] & 0x07,
 	}
-	p := 5 + 1 + int(plain[5]) // bỏ qua "replayed UE security capability" (LV)
+	p := 5 + 1 + int(plain[5]) // skip "replayed UE security capability" (LV)
 
 	for p < len(plain) {
 		iei := plain[p]
 		switch {
-		case iei>>4 == 0xE: // IMEISV request: IE nửa byte, nhãn E
+		case iei>>4 == 0xE: // IMEISV request: half-octet IE, tag E
 			c.ImeisvRequest = iei&0x07 == 1
 			p++
-		case iei == IEIAdditional5GSec: // TLV: bit RINMR = bit 2 của byte giá trị
+		case iei == IEIAdditional5GSec: // TLV: RINMR = bit 2 of the value byte
 			c.ResendRegister = plain[p+2]&0x02 != 0
 			p += 2 + int(plain[p+1])
-		case iei>>4 >= 0x8: // các IE nửa byte khác (Type 1): 1 byte
+		case iei>>4 >= 0x8: // other half-octet (Type 1) IEs: 1 byte
 			p++
-		default: // các IE TLV khác: bỏ qua
+		default: // other TLV IEs: skipped
 			p += 2 + int(plain[p+1])
 		}
 	}
 	return c, nil
 }
 
-// EncodeIMEISV: IMEISV 16 chữ số → 9 byte (5GS mobile identity, loại 5 = IMEISV)
+// EncodeIMEISV: 16-digit IMEISV → 9 bytes (5GS mobile identity, type 5 = IMEISV)
 //
-//	byte đầu: [chữ số 1 | 0 (số chữ số chẵn) | 101], sau đó các cặp chữ số đảo, thiếu thì F.
+//	first byte: [digit 1 | 0 (even number of digits) | 101], then nibble-swapped digit pairs, padded with F.
 func EncodeIMEISV(imeisv string) []byte {
 	first := (imeisv[0]-'0')<<4 | 0x05
 	return append([]byte{first}, EncodeBCDSwapped(imeisv[1:])...)
@@ -77,7 +77,7 @@ func BuildSecModeComplete(imeisv string, regRequest []byte) []byte {
 	return msg
 }
 
-// BuildRegistrationComplete: 7E 00 43 (không có IE nào)
+// BuildRegistrationComplete: 7E 00 43 (no IEs)
 func BuildRegistrationComplete() []byte {
 	return []byte{EPD5GMM, SecHeaderPlain, MsgRegComplete}
 }

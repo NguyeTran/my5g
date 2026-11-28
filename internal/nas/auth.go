@@ -13,49 +13,49 @@ const (
 	Cause5GMMSyncFail = 0x15 // #21 Synch failure
 )
 
-// AuthRequest: những gì UE cần lấy từ Authentication request (TS 24.501 §8.2.1)
+// AuthRequest: what the UE needs from an Authentication Request (TS 24.501 §8.2.1)
 type AuthRequest struct {
-	NgKSI byte   // số hiệu bộ khoá AMF muốn dùng (0..6)
-	ABBA  []byte // tham số dùng khi tính K_AMF
-	RAND  []byte // 16 byte: câu đố ngẫu nhiên
-	AUTN  []byte // 16 byte: (SQN ⊕ AK) || AMF || MAC-A  = bằng chứng mạng là thật
+	NgKSI byte   // key set identifier the AMF wants to use (0..6)
+	ABBA  []byte // parameter used when deriving K_AMF
+	RAND  []byte // 16 bytes: random challenge
+	AUTN  []byte // 16 bytes: (SQN ⊕ AK) || AMF || MAC-A  = proof that the network is genuine
 }
 
-// ParseAuthRequest đọc tay bản tin:
+// ParseAuthRequest decodes the message manually:
 //
 //	7E 00 56 | ngKSI | ABBA (LV) | [21 RAND(16)] | [20 10 AUTN(16)] | ...
 func ParseAuthRequest(msg []byte) (*AuthRequest, error) {
 	if len(msg) < 6 || msg[0] != EPD5GMM || msg[2] != MsgAuthRequest {
-		return nil, fmt.Errorf("không phải Authentication request")
+		return nil, fmt.Errorf("not an Authentication Request")
 	}
-	r := &AuthRequest{NgKSI: msg[3] & 0x07} // nửa thấp: ngKSI (bit 4 là TSC), nửa cao là spare
+	r := &AuthRequest{NgKSI: msg[3] & 0x07} // low nibble: ngKSI (bit 4 is TSC), high nibble is spare
 
-	// ABBA: dạng LV = 1 byte độ dài + giá trị
+	// ABBA: LV format = 1 length byte + value
 	p := 4
 	abbaLen := int(msg[p])
 	if p+1+abbaLen > len(msg) {
-		return nil, fmt.Errorf("ABBA bị cắt")
+		return nil, fmt.Errorf("truncated ABBA")
 	}
 	r.ABBA = msg[p+1 : p+1+abbaLen]
 	p += 1 + abbaLen
 
-	// Các IE tuỳ chọn: đọc lần lượt theo nhãn IEI
+	// Optional IEs: read one by one by IEI
 	for p < len(msg) {
 		switch msg[p] {
-		case IEIRand: // TV: nhãn + 16 byte (độ dài cố định nên không cần byte độ dài)
+		case IEIRand: // TV: tag + 16 bytes (fixed length, so no length byte)
 			if p+17 > len(msg) {
-				return nil, fmt.Errorf("RAND bị cắt")
+				return nil, fmt.Errorf("truncated RAND")
 			}
 			r.RAND = msg[p+1 : p+17]
 			p += 17
-		case IEIAutn: // TLV: nhãn + độ dài + giá trị
+		case IEIAutn: // TLV: tag + length + value
 			l := int(msg[p+1])
 			if p+2+l > len(msg) {
-				return nil, fmt.Errorf("AUTN bị cắt")
+				return nil, fmt.Errorf("truncated AUTN")
 			}
 			r.AUTN = msg[p+2 : p+2+l]
 			p += 2 + l
-		default: // IE không cần dùng (ví dụ EAP): giả sử dạng TLV, nhảy qua
+		default: // IE not needed (e.g. EAP): assume TLV and skip it
 			if p+1 >= len(msg) {
 				p = len(msg)
 				break
@@ -64,7 +64,7 @@ func ParseAuthRequest(msg []byte) (*AuthRequest, error) {
 		}
 	}
 	if len(r.RAND) != 16 || len(r.AUTN) != 16 {
-		return nil, fmt.Errorf("thiếu RAND hoặc AUTN")
+		return nil, fmt.Errorf("missing RAND or AUTN")
 	}
 	return r, nil
 }
@@ -75,7 +75,7 @@ func BuildAuthResponse(resStar []byte) []byte {
 	return append(msg, resStar...)
 }
 
-// BuildAuthFailure: 7E 00 59 | cause | (AUTS nếu sync failure)   (TS 24.501 §8.2.4)
+// BuildAuthFailure: 7E 00 59 | cause | (AUTS on synch failure)   (TS 24.501 §8.2.4)
 func BuildAuthFailure(cause byte) []byte {
 	return []byte{EPD5GMM, SecHeaderPlain, MsgAuthFailure, cause}
 }

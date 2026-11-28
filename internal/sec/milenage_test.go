@@ -14,8 +14,8 @@ func h(s string) []byte {
 	return b
 }
 
-// Bộ số mẫu chính thức: TS 35.208, Test Set 1.
-// Chạy: go test ./internal/sec -v
+// Official test vectors: TS 35.208, Test Set 1.
+// Run: go test ./internal/sec -v
 func TestMilenageTestSet1(t *testing.T) {
 	k := h("465b5ce8b199b49faa5f0a2ee238a6bc")
 	op := h("cdc202d5123e20f62b6d676ac72cb318")
@@ -44,7 +44,7 @@ func TestMilenageTestSet1(t *testing.T) {
 func check(t *testing.T, name string, got []byte, want string) {
 	t.Helper()
 	if !bytes.Equal(got, h(want)) {
-		t.Errorf("%s sai: được %x, đúng phải là %s", name, got, want)
+		t.Errorf("%s mismatch: got %x, want %s", name, got, want)
 	} else {
 		t.Logf("%-11s OK  %x", name, got)
 	}

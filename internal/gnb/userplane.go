@@ -8,13 +8,13 @@ import (
 	"my5g/internal/gtp"
 )
 
-// UserPlane: phần dữ liệu của gNB (Module 10), có thể ĐỔI đường hầm khi handover (Module 12).
-//   - Chiều lên:  gói IP từ UE (channel up) → bọc GTP-U với UL TEID → UDP tới UPF:2152, qua "chân" đang dùng
-//   - Chiều xuống: mỗi chân (mỗi gNB) nghe UDP 2152 trên IP N3 của mình, mở GTP-U,
-//     kiểm tra TEID = DL TEID của chân đó → gói IP cho UE (channel down)
+// UserPlane: the gNB data plane (Module 10), able to SWITCH tunnels on handover (Module 12).
+//   - Uplink:   IP packets from the UE (channel up) → GTP-U with the UL TEID → UDP to UPF:2152, via the active leg
+//   - Downlink: each leg (each gNB) listens on UDP 2152 at its own N3 IP, decapsulates GTP-U,
+//     checks TEID = that leg's DL TEID → IP packet to the UE (channel down)
 //
-// "Chân" (leg) = một đầu đường hầm phía gNB. Trước handover chỉ có chân gNB1;
-// handover thêm chân gNB2 và chuyển chiều lên sang chân mới.
+// "Leg" = one gNB-side tunnel endpoint. Before handover there is only the gNB1 leg;
+// handover adds the gNB2 leg and switches the uplink to it.
 type UserPlane struct {
 	mu     sync.Mutex
 	active *leg
@@ -34,22 +34,22 @@ func NewUserPlane(down chan<- []byte) *UserPlane {
 	return &UserPlane{down: down, legs: map[string]*leg{}}
 }
 
-// Use chuyển chiều lên sang chân có tên name (UE đã sang gNB đó).
+// Use switches the uplink to the leg named name (the UE has moved to that gNB).
 func (p *UserPlane) Use(name string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if l, ok := p.legs[name]; ok {
 		p.active = l
-		fmt.Printf("[UP ] Chiều lên giờ đi qua %s\n", name)
+		fmt.Printf("[UP ] Uplink now goes via %s\n", name)
 	}
 }
 
-// AddLeg mở UDP 2152 trên IP N3 của gNB trong t và bắt đầu nhận downlink.
-// Chân đầu tiên tự thành chân đang dùng; các chân sau phải gọi Use (lúc UE thật sự sang trạm đó).
+// AddLeg opens UDP 2152 on the gNB N3 IP in t and starts receiving downlink.
+// The first leg becomes active automatically; later legs require Use (when the UE actually moves there).
 func (p *UserPlane) AddLeg(name string, t Tunnel) error {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: t.GnbIP, Port: gtp.Port})
 	if err != nil {
-		return fmt.Errorf("không mở được UDP %s:%d: %w", t.GnbIP, gtp.Port, err)
+		return fmt.Errorf("failed to open UDP %s:%d: %w", t.GnbIP, gtp.Port, err)
 	}
 	l := &leg{name: name, conn: conn, upf: &net.UDPAddr{IP: t.UpfIP, Port: gtp.Port}, t: t, qfi: 1}
 	if len(t.QFIs) > 0 {
@@ -62,12 +62,12 @@ func (p *UserPlane) AddLeg(name string, t Tunnel) error {
 		p.active = l
 	}
 	p.mu.Unlock()
-	fmt.Printf("[%s] GTP-U sẵn sàng: nghe %s:%d (DL TEID 0x%08X), gửi tới %s (UL TEID 0x%08X)\n",
+	fmt.Printf("[%s] GTP-U ready: listening on %s:%d (DL TEID 0x%08X), sending to %s (UL TEID 0x%08X)\n",
 		name, t.GnbIP, gtp.Port, t.DlTEID, l.upf, t.UlTEID)
 	return nil
 }
 
-// SetUplink cập nhật đầu hầm phía UPF của chân đang dùng (UPF có thể cấp lại sau handover).
+// SetUplink updates the UPF-side endpoint of the active leg (the UPF may reallocate it after handover).
 func (p *UserPlane) SetUplink(upfIP net.IP, ulTEID uint32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -77,7 +77,7 @@ func (p *UserPlane) SetUplink(upfIP net.IP, ulTEID uint32) {
 	}
 }
 
-// RunUplink: lấy gói IP từ UE, gửi qua chân đang dùng.
+// RunUplink: takes IP packets from the UE and sends them via the active leg.
 func (p *UserPlane) RunUplink(up <-chan []byte) {
 	for ipPkt := range up {
 		p.mu.Lock()
@@ -87,12 +87,12 @@ func (p *UserPlane) RunUplink(up <-chan []byte) {
 			continue
 		}
 		if _, err := l.conn.WriteToUDP(gtp.Encap(l.t.UlTEID, l.qfi, ipPkt), l.upf); err != nil {
-			fmt.Printf("[%s] lỗi gửi GTP-U: %v\n", l.name, err)
+			fmt.Printf("[%s] GTP-U send error: %v\n", l.name, err)
 		}
 	}
 }
 
-// downlink: vòng lặp nhận gói từ UPF trên một chân.
+// downlink: receive loop for packets from the UPF on one leg.
 func (p *UserPlane) downlink(l *leg) {
 	buf := make([]byte, 65535)
 	for {
@@ -102,11 +102,11 @@ func (p *UserPlane) downlink(l *leg) {
 		}
 		teid, typ, payload, err := gtp.Decap(buf[:n])
 		if err != nil {
-			fmt.Printf("[%s] bỏ gói GTP-U lỗi: %v\n", l.name, err)
+			fmt.Printf("[%s] dropping malformed GTP-U packet: %v\n", l.name, err)
 			continue
 		}
 		if typ != gtp.MsgGPDU || teid != l.t.DlTEID {
-			fmt.Printf("[%s] bỏ gói GTP-U loại 0x%02X, TEID 0x%08X\n", l.name, typ, teid)
+			fmt.Printf("[%s] dropping GTP-U packet type 0x%02X, TEID 0x%08X\n", l.name, typ, teid)
 			continue
 		}
 		pkt := make([]byte, len(payload))
@@ -116,7 +116,7 @@ func (p *UserPlane) downlink(l *leg) {
 	}
 }
 
-// RunUserPlane: cách gọi cũ (một gNB, không handover), giữ lại cho tương thích.
+// RunUserPlane: legacy entry point (single gNB, no handover), kept for compatibility.
 func RunUserPlane(t Tunnel, up <-chan []byte, down chan<- []byte) error {
 	p := NewUserPlane(down)
 	if err := p.AddLeg("gNB", t); err != nil {

@@ -10,12 +10,12 @@ import (
 	"github.com/free5gc/ngap/ngapType"
 )
 
-// Tunnel: một đường hầm GTP-U của 1 PDU Session, có HAI đầu.
+// Tunnel: the GTP-U tunnel of one PDU Session, with TWO endpoints.
 //
-//	Uplink   (gNB → UPF): gửi tới UpfIP, gắn UlTEID  (UPF cấp, nhận ở Module 7)
-//	Downlink (UPF → gNB): UPF gửi tới GnbIP, gắn DlTEID (gNB tự cấp, báo ở Module 8)
+//	Uplink   (gNB → UPF): sent to UpfIP with UlTEID  (allocated by the UPF, received in Module 7)
+//	Downlink (UPF → gNB): the UPF sends to GnbIP with DlTEID (allocated by the gNB, reported in Module 8)
 //
-// Module 10 (GTP-U) sẽ dùng đúng struct này.
+// Module 10 (GTP-U) uses this same struct.
 type Tunnel struct {
 	SessionID int64
 	QFIs      []int64
@@ -25,18 +25,18 @@ type Tunnel struct {
 	DlTEID    uint32
 }
 
-// BuildPDUSessionResourceSetupResponse: gNB báo cho AMF/SMF "đầu tunnel phía tôi ở đây" (TS 38.413 §9.2.1.2).
+// BuildPDUSessionResourceSetupResponse: the gNB reports its tunnel endpoint to the AMF/SMF (TS 38.413 §9.2.1.2).
 //
 //	PDUSessionResourceSetupResponse
 //	 ├─ AMF-UE-NGAP-ID, RAN-UE-NGAP-ID
 //	 └─ PDUSessionResourceSetupListSURes
-//	     └─ item: PDU Session ID + Transfer (một bản tin APER lồng bên trong, gửi cho SMF):
+//	     └─ item: PDU Session ID + Transfer (a nested APER message for the SMF):
 //	          PDUSessionResourceSetupResponseTransfer
 //	           └─ DLQosFlowPerTNLInformation
 //	               ├─ GTPTunnel: IP gNB (32 bit) + DL TEID (4 byte)
-//	               └─ AssociatedQosFlowList: các QFI gNB nhận phục vụ
+//	               └─ AssociatedQosFlowList: QFIs the gNB accepts to serve
 func BuildPDUSessionResourceSetupResponse(amfUeID, ranUeID int64, t Tunnel) ([]byte, error) {
-	// ----- 1. Soạn "Transfer" cho SMF rồi mã hoá APER thành byte -----
+	// ----- 1. Build the "Transfer" for the SMF and APER-encode it -----
 	var tr ngapType.PDUSessionResourceSetupResponseTransfer
 	dl := &tr.DLQosFlowPerTNLInformation
 	dl.UPTransportLayerInformation.Present = ngapType.UPTransportLayerInformationPresentGTPTunnel
@@ -45,7 +45,7 @@ func BuildPDUSessionResourceSetupResponse(amfUeID, ranUeID int64, t Tunnel) ([]b
 
 	ip4 := t.GnbIP.To4()
 	if ip4 == nil {
-		return nil, fmt.Errorf("IP gNB phải là IPv4")
+		return nil, fmt.Errorf("gNB IP must be IPv4")
 	}
 	gtp.TransportLayerAddress.Value = aper.BitString{Bytes: ip4, BitLength: 32}
 
@@ -61,10 +61,10 @@ func BuildPDUSessionResourceSetupResponse(amfUeID, ranUeID int64, t Tunnel) ([]b
 
 	trBytes, err := aper.MarshalWithParams(tr, "valueExt")
 	if err != nil {
-		return nil, fmt.Errorf("không mã hoá được SetupResponseTransfer: %w", err)
+		return nil, fmt.Errorf("failed to encode SetupResponseTransfer: %w", err)
 	}
 
-	// ----- 2. Phong bì NGAP: SuccessfulOutcome của thủ tục PDUSessionResourceSetup -----
+	// ----- 2. NGAP envelope: SuccessfulOutcome of the PDUSessionResourceSetup procedure -----
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentSuccessfulOutcome}
 	pdu.SuccessfulOutcome = new(ngapType.SuccessfulOutcome)
 	so := pdu.SuccessfulOutcome

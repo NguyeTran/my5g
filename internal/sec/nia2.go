@@ -5,26 +5,26 @@ import (
 	"encoding/binary"
 )
 
-// Hướng truyền và "kênh" dùng khi tính chữ ký NAS (TS 33.501 §6.4.3)
+// Direction and bearer used when computing the NAS MAC (TS 33.501 §6.4.3)
 const (
 	BearerNAS3GPP = 0x01 // free5GC: security.Bearer3GPP
-	DirUplink     = 0    // UE → mạng
-	DirDownlink   = 1    // mạng → UE
+	DirUplink     = 0    // UE → network
+	DirDownlink   = 1    // network → UE
 )
 
-// CMAC = AES-CMAC (RFC 4493): "chữ ký" 16 byte của một bản tin, tính bằng khoá AES.
-// Ý tưởng: chia bản tin thành từng khối 16 byte, lần lượt XOR vào kết quả rồi mã hoá AES (chế độ CBC).
-// Khối cuối được trộn thêm khoá phụ K1 hoặc K2 để kẻ gian không ghép nối bản tin được.
+// CMAC = AES-CMAC (RFC 4493): a 16-byte authentication tag of a message, computed with an AES key.
+// Idea: split the message into 16-byte blocks, XOR each into the running state and AES-encrypt it (CBC mode).
+// The last block is mixed with subkey K1 or K2 so that messages cannot be forged by concatenation.
 func CMAC(key, msg []byte) []byte {
 	c, _ := aes.NewCipher(key)
 
-	// Tạo 2 khoá phụ K1, K2 từ L = AES_K(0^128)
+	// Derive the two subkeys K1, K2 from L = AES_K(0^128)
 	L := make([]byte, 16)
 	c.Encrypt(L, make([]byte, 16))
 	k1 := dbl(L)
 	k2 := dbl(k1)
 
-	// Số khối 16 byte; khối cuối có đủ 16 byte không?
+	// Number of 16-byte blocks; is the last block complete?
 	n := (len(msg) + 15) / 16
 	complete := n > 0 && len(msg)%16 == 0
 	if n == 0 {
@@ -38,7 +38,7 @@ func CMAC(key, msg []byte) []byte {
 	} else {
 		rest := msg[(n-1)*16:]
 		copy(last, rest)
-		last[len(rest)] = 0x80 // đệm: bit 1 rồi toàn 0
+		last[len(rest)] = 0x80 // padding: a single 1 bit followed by zeros
 		last = xor(last, k2)
 	}
 
@@ -51,7 +51,7 @@ func CMAC(key, msg []byte) []byte {
 	return out
 }
 
-// dbl: dịch trái 1 bit toàn khối 16 byte; nếu bit bị đẩy ra là 1 thì XOR byte cuối với 0x87.
+// dbl: shifts the 16-byte block left by 1 bit; if the bit shifted out is 1, XOR the last byte with 0x87.
 func dbl(b []byte) []byte {
 	out := make([]byte, 16)
 	carry := byte(0)
@@ -65,11 +65,11 @@ func dbl(b []byte) []byte {
 	return out
 }
 
-// NIA2 = 128-NIA2 (TS 33.501 Phụ lục D.3.1 → TS 33.401 B.2.3): MAC 4 byte của một bản tin NAS.
+// NIA2 = 128-NIA2 (TS 33.501 Annex D.3.1 → TS 33.401 B.2.3): 4-byte MAC of a NAS message.
 //
-//	Đầu vào CMAC = COUNT (4 byte) | BEARER(5 bit) DIRECTION(1 bit) 0...0 (4 byte) | bản tin
+//	CMAC input = COUNT (4 bytes) | BEARER(5 bits) DIRECTION(1 bit) 0...0 (4 bytes) | message
 //
-// COUNT tăng sau mỗi bản tin, nên cùng một nội dung gửi 2 lần vẫn ra 2 chữ ký khác nhau (chống phát lại).
+// COUNT increments after every message, so the same content sent twice yields two different MACs (replay protection).
 func NIA2(kNasInt []byte, count uint32, bearer, direction byte, msg []byte) []byte {
 	m := make([]byte, 8, 8+len(msg))
 	binary.BigEndian.PutUint32(m[0:4], count)

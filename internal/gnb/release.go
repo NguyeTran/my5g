@@ -8,18 +8,18 @@ import (
 	"github.com/free5gc/ngap/ngapType"
 )
 
-// Module 13: hai bản tin trả lời của gNB khi giải phóng tài nguyên.
+// Module 13: the two gNB responses used when releasing resources.
 
-// BuildPDUSessionResourceReleaseResponse: gNB báo đã gỡ đường hầm của phiên (TS 38.413 §9.2.1.6).
+// BuildPDUSessionResourceReleaseResponse: the gNB confirms the session tunnel has been torn down (TS 38.413 §9.2.1.6).
 //
 //	PDUSessionResourceReleaseResponse
 //	 ├─ AMF-UE-NGAP-ID, RAN-UE-NGAP-ID
-//	 └─ PDUSessionResourceReleasedListRelRes: PDU Session ID + Transfer (rỗng, chỉ có phần mở rộng tuỳ chọn)
+//	 └─ PDUSessionResourceReleasedListRelRes: PDU Session ID + Transfer (empty, only optional extensions)
 func BuildPDUSessionResourceReleaseResponse(amfUeID, ranUeID int64, psi int64) ([]byte, error) {
 	var tr ngapType.PDUSessionResourceReleaseResponseTransfer
 	trBytes, err := aper.MarshalWithParams(tr, "valueExt")
 	if err != nil {
-		return nil, fmt.Errorf("không mã hoá được ReleaseResponseTransfer: %w", err)
+		return nil, fmt.Errorf("failed to encode ReleaseResponseTransfer: %w", err)
 	}
 
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentSuccessfulOutcome}
@@ -59,8 +59,8 @@ func BuildPDUSessionResourceReleaseResponse(amfUeID, ranUeID int64, psi int64) (
 	return ngap.Encoder(pdu)
 }
 
-// BuildUEContextReleaseComplete: gNB báo đã xoá context của UE (TS 38.413 §9.2.2.6).
-// Dùng sau De-registration (AMF gửi UEContextReleaseCommand) và ở gNB nguồn sau N2 handover.
+// BuildUEContextReleaseComplete: the gNB confirms the UE context has been released (TS 38.413 §9.2.2.6).
+// Used after deregistration (AMF sends UEContextReleaseCommand) and at the source gNB after N2 handover.
 func BuildUEContextReleaseComplete(amfUeID, ranUeID int64) ([]byte, error) {
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentSuccessfulOutcome}
 	pdu.SuccessfulOutcome = new(ngapType.SuccessfulOutcome)

@@ -10,27 +10,27 @@ import (
 	"github.com/free5gc/ngap/ngapType"
 )
 
-// PDUSessionSetup: thông tin AMF/SMF gửi xuống để gNB dựng tunnel cho 1 phiên (Module 7).
+// PDUSessionSetup: information sent by the AMF/SMF for the gNB to set up the tunnel of one session (Module 7).
 type PDUSessionSetup struct {
 	ID      int64
-	NasPdu  []byte // thư NAS cho UE (DL NAS transport chứa PDU session establishment accept)
-	UpfIP   net.IP // địa chỉ N3 của UPF: gNB gửi GTP-U uplink tới đây
-	UlTEID  uint32 // TEID uplink do UPF cấp: gắn vào mọi gói GTP-U gửi lên UPF
+	NasPdu  []byte // NAS PDU for the UE (DL NAS transport carrying the PDU Session Establishment Accept)
+	UpfIP   net.IP // UPF N3 address: the gNB sends uplink GTP-U here
+	UlTEID  uint32 // uplink TEID allocated by the UPF: set in every GTP-U packet sent to the UPF
 	QFIs    []int64
 	PDUType int64 // 0 = IPv4
 }
 
-// Msg: kết quả bóc 1 bản tin NGAP từ AMF, đủ cho gNB quyết định làm gì tiếp.
+// Msg: the decoded result of one NGAP message from the AMF, enough for the gNB to decide what to do next.
 type Msg struct {
 	Name        string
 	AmfUeID     int64
 	RanUeID     int64
 	NasPdu      []byte
 	PDUSessions []PDUSessionSetup
-	Raw         []byte // bản tin gốc, để hàm đọc chuyên biệt (handover) đọc tiếp
+	Raw         []byte // original message, for specialized parsers (handover) to decode further
 }
 
-// Tên trả lời (SuccessfulOutcome / UnsuccessfulOutcome) theo mã thủ tục, dùng khi chờ kết quả.
+// Reply names (SuccessfulOutcome / UnsuccessfulOutcome) by procedure code, used when waiting for a result.
 var outcomeNames = map[int64][2]string{
 	ngapType.ProcedureCodePathSwitchRequest:          {"PathSwitchRequestAcknowledge", "PathSwitchRequestFailure"},
 	ngapType.ProcedureCodeHandoverPreparation:        {"HandoverCommand", "HandoverPreparationFailure"},
@@ -39,11 +39,11 @@ var outcomeNames = map[int64][2]string{
 	ngapType.ProcedureCodeHandoverResourceAllocation: {"HandoverRequestAcknowledge", "HandoverFailure"},
 }
 
-// Parse giải mã 1 bản tin NGAP AMF gửi xuống và lấy các ô gNB cần.
+// Parse decodes one downlink NGAP message from the AMF and extracts the IEs the gNB needs.
 func Parse(data []byte) (*Msg, error) {
 	pdu, err := ngap.Decoder(data)
 	if err != nil {
-		return nil, fmt.Errorf("không giải mã được NGAP: %w", err)
+		return nil, fmt.Errorf("failed to decode NGAP: %w", err)
 	}
 	switch pdu.Present {
 	case ngapType.NGAPPDUPresentSuccessfulOutcome, ngapType.NGAPPDUPresentUnsuccessfulOutcome:
@@ -55,7 +55,7 @@ func Parse(data []byte) (*Msg, error) {
 			code = pdu.UnsuccessfulOutcome.ProcedureCode.Value
 			k = 1
 		}
-		name := fmt.Sprintf("Outcome thủ tục %d", code)
+		name := fmt.Sprintf("Outcome of procedure %d", code)
 		if n, ok := outcomeNames[code]; ok && n[k] != "" {
 			name = n[k]
 		}
@@ -123,7 +123,7 @@ func Parse(data []byte) (*Msg, error) {
 			}
 		}
 
-	case ngapType.ProcedureCodeUEContextRelease: // Module 13: AMF bảo gNB xoá context UE
+	case ngapType.ProcedureCodeUEContextRelease: // Module 13: AMF orders the gNB to release the UE context
 		m.Name = "UEContextReleaseCommand"
 		for _, ie := range im.Value.UEContextReleaseCommand.ProtocolIEs.List {
 			if ie.Id.Value == ngapType.ProtocolIEIDUENGAPIDs && ie.Value.UENGAPIDs != nil {
@@ -137,7 +137,7 @@ func Parse(data []byte) (*Msg, error) {
 			}
 		}
 
-	case ngapType.ProcedureCodePDUSessionResourceRelease: // Module 13: AMF bảo gNB gỡ đường hầm của phiên
+	case ngapType.ProcedureCodePDUSessionResourceRelease: // Module 13: AMF orders the gNB to tear down the session tunnel
 		m.Name = "PDUSessionResourceReleaseCommand"
 		for _, ie := range im.Value.PDUSessionResourceReleaseCommand.ProtocolIEs.List {
 			switch ie.Id.Value {
@@ -154,7 +154,7 @@ func Parse(data []byte) (*Msg, error) {
 			}
 		}
 
-	case ngapType.ProcedureCodeHandoverResourceAllocation: // N2 handover: AMF hỏi gNB đích có nhận UE không
+	case ngapType.ProcedureCodeHandoverResourceAllocation: // N2 handover: AMF asks the target gNB to admit the UE
 		m.Name = "HandoverRequest"
 		for _, ie := range im.Value.HandoverRequest.ProtocolIEs.List {
 			switch ie.Id.Value {
@@ -163,7 +163,7 @@ func Parse(data []byte) (*Msg, error) {
 			case ngapType.ProtocolIEIDPDUSessionResourceSetupListHOReq:
 				for _, it := range ie.Value.PDUSessionResourceSetupListHOReq.List {
 					s := &PDUSessionSetup{ID: it.PDUSessionID.Value}
-					// HandoverRequestTransfer chính là một PDUSessionResourceSetupRequestTransfer (TS 38.413 §9.3.4.1)
+					// HandoverRequestTransfer has the same structure as PDUSessionResourceSetupRequestTransfer (TS 38.413 §9.3.4.1)
 					if err := parseSetupTransfer(it.HandoverRequestTransfer, s); err != nil {
 						return nil, err
 					}
@@ -176,13 +176,13 @@ func Parse(data []byte) (*Msg, error) {
 		m.Name = "Paging"
 
 	default:
-		m.Name = fmt.Sprintf("InitiatingMessage thủ tục %d", im.ProcedureCode.Value)
+		m.Name = fmt.Sprintf("InitiatingMessage procedure %d", im.ProcedureCode.Value)
 	}
 	return m, nil
 }
 
-// parseSetupItem: mỗi phiên có một "Transfer". Đây là một bản tin APER lồng bên trong,
-// do SMF soạn (AMF chỉ chuyển nguyên), nên phải giải mã thêm một lần nữa.
+// parseSetupItem: each session carries a "Transfer", a nested APER message
+// built by the SMF (the AMF forwards it as is), so it must be decoded a second time.
 func parseSetupItem(item ngapType.PDUSessionResourceSetupItemSUReq) (*PDUSessionSetup, error) {
 	s := &PDUSessionSetup{ID: item.PDUSessionID.Value}
 	if item.PDUSessionNASPDU != nil {
@@ -195,15 +195,15 @@ func parseSetupItem(item ngapType.PDUSessionResourceSetupItemSUReq) (*PDUSession
 	return s, nil
 }
 
-// parseSetupTransfer giải mã PDUSessionResourceSetupRequestTransfer: đầu hầm UPF, QFI, loại phiên.
+// parseSetupTransfer decodes PDUSessionResourceSetupRequestTransfer: UPF tunnel endpoint, QFIs, PDU session type.
 func parseSetupTransfer(b []byte, s *PDUSessionSetup) error {
 	var t ngapType.PDUSessionResourceSetupRequestTransfer
 	if err := aper.UnmarshalWithParams(b, &t, "valueExt"); err != nil {
-		return fmt.Errorf("không giải mã được SetupRequestTransfer: %w", err)
+		return fmt.Errorf("failed to decode SetupRequestTransfer: %w", err)
 	}
 	for _, ie := range t.ProtocolIEs.List {
 		switch ie.Id.Value {
-		case ngapType.ProtocolIEIDULNGUUPTNLInformation: // đầu tunnel phía UPF
+		case ngapType.ProtocolIEIDULNGUUPTNLInformation: // UPF-side tunnel endpoint
 			gtp := ie.Value.ULNGUUPTNLInformation.GTPTunnel
 			s.UpfIP = net.IP(gtp.TransportLayerAddress.Value.Bytes[:4])
 			s.UlTEID = binary.BigEndian.Uint32(gtp.GTPTEID.Value)
@@ -218,7 +218,7 @@ func parseSetupTransfer(b []byte, s *PDUSessionSetup) error {
 	return nil
 }
 
-// BuildInitialContextSetupResponse: gNB báo "đã lưu context của UE" (Module 5, TS 38.413 §9.2.2.2).
+// BuildInitialContextSetupResponse: the gNB confirms the UE context has been stored (Module 5, TS 38.413 §9.2.2.2).
 func BuildInitialContextSetupResponse(amfUeID, ranUeID int64) ([]byte, error) {
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentSuccessfulOutcome}
 	pdu.SuccessfulOutcome = new(ngapType.SuccessfulOutcome)

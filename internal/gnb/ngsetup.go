@@ -8,17 +8,17 @@ import (
 	"github.com/free5gc/ngap/ngapType"
 )
 
-// PLMN 208/93 mã hoá BCD
+// PLMN 208/93, BCD encoded
 var plmnID = aper.OctetString{0x02, 0xF8, 0x39}
 
-// BuildNGSetupRequest tạo bản tin NGSetupRequest đã mã hoá APER, sẵn sàng gửi qua SCTP (gNB-ID = 1).
+// BuildNGSetupRequest builds an APER-encoded NGSetupRequest, ready to send over SCTP (gNB-ID = 1).
 func BuildNGSetupRequest() ([]byte, error) {
 	return BuildNGSetupRequestID(1)
 }
 
-// BuildNGSetupRequestID: như trên nhưng chọn gNB-ID (24 bit). gNB thứ hai dùng ID 2.
+// BuildNGSetupRequestID: same as above with a selectable 24-bit gNB-ID. The second gNB uses ID 2.
 func BuildNGSetupRequestID(gnbID uint32) ([]byte, error) {
-	// --- Vỏ ngoài: InitiatingMessage, thủ tục NGSetup ---
+	// --- Outer envelope: InitiatingMessage, NGSetup procedure ---
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentInitiatingMessage}
 	pdu.InitiatingMessage = new(ngapType.InitiatingMessage)
 	im := pdu.InitiatingMessage
@@ -73,22 +73,22 @@ func BuildNGSetupRequestID(gnbID uint32) ([]byte, error) {
 	ie.Value.DefaultPagingDRX = &ngapType.PagingDRX{Value: ngapType.PagingDRXPresentV128}
 	ies.List = append(ies.List, ie)
 
-	// --- Mã hoá APER thành byte ---
+	// --- APER encoding to bytes ---
 	return ngap.Encoder(pdu)
 }
 
-// HandleNGSetupReply giải mã trả lời của AMF: Response thì in thông tin, Failure thì trả lỗi kèm lý do.
+// HandleNGSetupReply decodes the AMF reply: on Response it prints the details, on Failure it returns an error with the cause.
 func HandleNGSetupReply(data []byte) error {
 	pdu, err := ngap.Decoder(data)
 	if err != nil {
-		return fmt.Errorf("không giải mã được NGAP: %w", err)
+		return fmt.Errorf("failed to decode NGAP: %w", err)
 	}
 
 	switch pdu.Present {
 	case ngapType.NGAPPDUPresentSuccessfulOutcome:
 		so := pdu.SuccessfulOutcome
 		if so.ProcedureCode.Value != ngapType.ProcedureCodeNGSetup {
-			return fmt.Errorf("nhận SuccessfulOutcome của thủ tục %d, không phải NG Setup", so.ProcedureCode.Value)
+			return fmt.Errorf("received SuccessfulOutcome for procedure %d, expected NG Setup", so.ProcedureCode.Value)
 		}
 		fmt.Println("✅ NGSetupResponse:")
 		for _, ie := range so.Value.NGSetupResponse.ProtocolIEs.List {
@@ -96,11 +96,11 @@ func HandleNGSetupReply(data []byte) error {
 			case ngapType.ProtocolIEIDAMFName:
 				fmt.Printf("   AMF Name: %s\n", ie.Value.AMFName.Value)
 			case ngapType.ProtocolIEIDServedGUAMIList:
-				fmt.Printf("   Số GUAMI phục vụ: %d\n", len(ie.Value.ServedGUAMIList.List))
+				fmt.Printf("   Served GUAMIs: %d\n", len(ie.Value.ServedGUAMIList.List))
 			case ngapType.ProtocolIEIDRelativeAMFCapacity:
 				fmt.Printf("   Relative AMF Capacity: %d\n", ie.Value.RelativeAMFCapacity.Value)
 			case ngapType.ProtocolIEIDPLMNSupportList:
-				fmt.Printf("   Số PLMN hỗ trợ: %d\n", len(ie.Value.PLMNSupportList.List))
+				fmt.Printf("   Supported PLMNs: %d\n", len(ie.Value.PLMNSupportList.List))
 			}
 		}
 		return nil
@@ -111,9 +111,9 @@ func HandleNGSetupReply(data []byte) error {
 				return fmt.Errorf("❌ NGSetupFailure, cause: %+v", *ie.Value.Cause)
 			}
 		}
-		return fmt.Errorf("❌ NGSetupFailure (không có Cause)")
+		return fmt.Errorf("❌ NGSetupFailure (no Cause)")
 
 	default:
-		return fmt.Errorf("nhận loại NGAP PDU không mong đợi: %d", pdu.Present)
+		return fmt.Errorf("unexpected NGAP PDU type: %d", pdu.Present)
 	}
 }

@@ -9,18 +9,18 @@ import (
 
 // Security header type (TS 24.501 §9.3.1)
 const (
-	SecHeaderIntegrity          = 1 // chỉ ký
-	SecHeaderIntegrityCiphered  = 2 // ký + mã hoá
-	SecHeaderIntegrityNew       = 3 // ký, bằng bộ khoá MỚI (chỉ dùng cho Security Mode Command)
-	SecHeaderIntegrityCipheredN = 4 // ký + mã hoá, bộ khoá MỚI (chỉ dùng cho Security Mode Complete)
+	SecHeaderIntegrity          = 1 // integrity protected
+	SecHeaderIntegrityCiphered  = 2 // integrity protected and ciphered
+	SecHeaderIntegrityNew       = 3 // integrity protected with a NEW security context (Security Mode Command only)
+	SecHeaderIntegrityCipheredN = 4 // integrity protected and ciphered with a NEW security context (Security Mode Complete only)
 )
 
-// Protect bọc một bản tin NAS gốc thành bản tin có chữ ký:
+// Protect wraps a plain NAS message into an integrity-protected message:
 //
-//	7E | sec header | MAC (4 byte) | SQN (1 byte) | bản tin gốc
+//	7E | sec header | MAC (4 bytes) | SQN (1 byte) | plain message
 //
-// SQN = byte thấp của COUNT. MAC tính trên (SQN | bản tin gốc).
-// Mã hoá: lab dùng NEA0 (thuật toán "rỗng") nên bản tin gốc giữ nguyên.
+// SQN = low byte of COUNT. The MAC is computed over (SQN | plain message).
+// Ciphering: the lab uses NEA0 (null algorithm), so the plain message is unchanged.
 func Protect(plain []byte, secHeader byte, count uint32, kNasInt []byte) []byte {
 	sqn := byte(count)
 	body := append([]byte{sqn}, plain...)
@@ -31,16 +31,16 @@ func Protect(plain []byte, secHeader byte, count uint32, kNasInt []byte) []byte 
 	return append(out, body...)
 }
 
-// Unprotect kiểm tra chữ ký bản tin mạng gửi xuống, trả về bản tin gốc.
-// COUNT downlink lấy từ byte SQN trong bản tin (lab ngắn nên không lo tràn số).
+// Unprotect verifies the MAC of a downlink message from the network and returns the plain message.
+// The downlink COUNT is taken from the SQN byte in the message (short lab runs, so no overflow handling).
 func Unprotect(msg []byte, kNasInt []byte) ([]byte, error) {
 	if len(msg) < 8 {
-		return nil, fmt.Errorf("bản tin bảo vệ quá ngắn")
+		return nil, fmt.Errorf("protected message too short")
 	}
 	macRecv, sqn, plain := msg[2:6], msg[6], msg[7:]
 	macCalc := sec.NIA2(kNasInt, uint32(sqn), sec.BearerNAS3GPP, sec.DirDownlink, msg[6:])
 	if !bytes.Equal(macRecv, macCalc) {
-		return nil, fmt.Errorf("sai chữ ký NAS: nhận % X, tính được % X", macRecv, macCalc)
+		return nil, fmt.Errorf("NAS MAC mismatch: received % X, computed % X", macRecv, macCalc)
 	}
 	return plain, nil
 }

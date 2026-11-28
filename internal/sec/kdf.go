@@ -6,12 +6,12 @@ import (
 	"fmt"
 )
 
-// KDF chung của 3GPP (TS 33.220 Phụ lục B.2):
+// Generic 3GPP KDF (TS 33.220 Annex B.2):
 //
-//	S   = FC || P0 || L0 || P1 || L1 || ...      (Ln = độ dài Pn, 2 byte)
+//	S   = FC || P0 || L0 || P1 || L1 || ...      (Ln = length of Pn, 2 bytes)
 //	out = HMAC-SHA256(Key, S)                    (32 byte)
 //
-// FC là "mã công thức": mỗi loại khoá có một FC riêng nên kết quả không bao giờ trùng nhau.
+// FC is the function code: each key type has its own FC, so results never collide.
 func KDF(key []byte, fc byte, params ...[]byte) []byte {
 	s := []byte{fc}
 	for _, p := range params {
@@ -23,7 +23,7 @@ func KDF(key []byte, fc byte, params ...[]byte) []byte {
 	return mac.Sum(nil)
 }
 
-// ServingNetworkName: "5G:mnc093.mcc208.3gppnetwork.org" (TS 24.501 §9.12.1). MNC luôn viết 3 chữ số.
+// ServingNetworkName: "5G:mnc093.mcc208.3gppnetwork.org" (TS 24.501 §9.12.1). The MNC is always written with 3 digits.
 func ServingNetworkName(mcc, mnc string) string {
 	if len(mnc) == 2 {
 		mnc = "0" + mnc
@@ -31,7 +31,7 @@ func ServingNetworkName(mcc, mnc string) string {
 	return fmt.Sprintf("5G:mnc%s.mcc%s.3gppnetwork.org", mnc, mcc)
 }
 
-// ResStar: RES* = 128 bit cuối của KDF(CK||IK, 0x6B, SNname, RAND, RES)   (TS 33.501 Phụ lục A.4)
+// ResStar: RES* = last 128 bits of KDF(CK||IK, 0x6B, SNname, RAND, RES)   (TS 33.501 Annex A.4)
 func ResStar(ck, ik []byte, snName string, rand, res []byte) []byte {
 	return KDF(append(append([]byte{}, ck...), ik...), 0x6B, []byte(snName), rand, res)[16:]
 }
@@ -46,19 +46,19 @@ func KSeaf(kAusf []byte, snName string) []byte {
 	return KDF(kAusf, 0x6C, []byte(snName))
 }
 
-// Mã loại khoá thuật toán (TS 33.501 Phụ lục A.8)
+// Algorithm type distinguishers (TS 33.501 Annex A.8)
 const (
-	AlgTypeNASEnc = 0x01 // khoá mã hoá NAS
-	AlgTypeNASInt = 0x02 // khoá toàn vẹn (chữ ký) NAS
+	AlgTypeNASEnc = 0x01 // NAS encryption key
+	AlgTypeNASInt = 0x02 // NAS integrity key
 )
 
-// AlgKey: khoá cho 1 thuật toán = 128 bit cuối của KDF(K_AMF, 0x69, loại khoá, mã thuật toán)  (TS 33.501 A.8)
-// Ví dụ khoá chữ ký NIA2: AlgKey(kAmf, AlgTypeNASInt, 0x02)
+// AlgKey: key for one algorithm = last 128 bits of KDF(K_AMF, 0x69, type distinguisher, algorithm ID)  (TS 33.501 A.8)
+// Example, NIA2 integrity key: AlgKey(kAmf, AlgTypeNASInt, 0x02)
 func AlgKey(kAmf []byte, algType, algID byte) []byte {
 	return KDF(kAmf, 0x69, []byte{algType}, []byte{algID})[16:]
 }
 
-// KAmf = KDF(K_SEAF, 0x6D, SUPI, ABBA)              (TS 33.501 A.7). SUPI là chuỗi chữ số IMSI.
+// KAmf = KDF(K_SEAF, 0x6D, SUPI, ABBA)              (TS 33.501 A.7). The SUPI is the IMSI digit string.
 func KAmf(kSeaf []byte, supi string, abba []byte) []byte {
 	return KDF(kSeaf, 0x6D, []byte(supi), abba)
 }

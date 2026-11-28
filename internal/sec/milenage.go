@@ -1,4 +1,4 @@
-// Package sec chứa phần "SIM" của UE: thuật toán Milenage và các hàm dẫn xuất khoá.
+// Package sec implements the UE's "SIM" functions: the Milenage algorithm set and key derivation.
 package sec
 
 import (
@@ -6,13 +6,13 @@ import (
 	"fmt"
 )
 
-// Milenage theo TS 35.206. Mọi thứ xoay quanh 1 phép: mã hoá AES-128 bằng khoá K của SIM.
+// Milenage per TS 35.206. Everything is built on a single primitive: AES-128 encryption under the SIM key K.
 type Milenage struct {
-	k   []byte // khoá bí mật K, 16 byte (chỉ SIM và nhà mạng biết)
-	opc []byte // OPc, 16 byte (hằng số riêng của nhà mạng, đã "trộn" với K)
+	k   []byte // secret key K, 16 bytes (known only to the SIM and the operator)
+	opc []byte // OPc, 16 bytes (operator constant, already mixed with K)
 }
 
-// ComputeOPc: OPc = AES_K(OP) XOR OP. Nhà mạng cấp OP thì SIM tự tính OPc.
+// ComputeOPc: OPc = AES_K(OP) XOR OP. If the operator provisions OP, the SIM derives OPc itself.
 func ComputeOPc(k, op []byte) ([]byte, error) {
 	enc, err := aesEncrypt(k, op)
 	if err != nil {
@@ -23,21 +23,21 @@ func ComputeOPc(k, op []byte) ([]byte, error) {
 
 func NewMilenage(k, opc []byte) (*Milenage, error) {
 	if len(k) != 16 || len(opc) != 16 {
-		return nil, fmt.Errorf("K và OPc phải dài 16 byte")
+		return nil, fmt.Errorf("K and OPc must be 16 bytes long")
 	}
 	return &Milenage{k: k, opc: opc}, nil
 }
 
-// Kết quả của một lần chạy Milenage với một RAND
+// Output of one Milenage run for a given RAND
 type Vectors struct {
-	MacA []byte // f1: 8 byte, chữ ký mạng tính trên SQN+AMF (để UE kiểm tra mạng là thật)
-	Res  []byte // f2: 8 byte, đáp án của UE
-	CK   []byte // f3: 16 byte, khoá mã hoá gốc
-	IK   []byte // f4: 16 byte, khoá toàn vẹn gốc
-	AK   []byte // f5: 6 byte, "mặt nạ" che SQN trong AUTN
+	MacA []byte // f1: 8 bytes, network authentication code over SQN+AMF (lets the UE verify the network)
+	Res  []byte // f2: 8 bytes, the UE's response
+	CK   []byte // f3: 16 bytes, cipher key
+	IK   []byte // f4: 16 bytes, integrity key
+	AK   []byte // f5: 6 bytes, anonymity key masking SQN in AUTN
 }
 
-// Run chạy f1..f5. sqn (6 byte) và amf (2 byte) chỉ dùng cho f1.
+// Run computes f1..f5. sqn (6 bytes) and amf (2 bytes) are used by f1 only.
 func (m *Milenage) Run(rand, sqn, amf []byte) (*Vectors, error) {
 	// TEMP = E_K(RAND ⊕ OPc)
 	temp, err := aesEncrypt(m.k, xor(rand, m.opc))
@@ -45,7 +45,7 @@ func (m *Milenage) Run(rand, sqn, amf []byte) (*Vectors, error) {
 		return nil, err
 	}
 
-	// out(i) = E_K( rot(TEMP ⊕ OPc, r_i) ⊕ c_i ) ⊕ OPc      với i = 2,3,4,5
+	// out(i) = E_K( rot(TEMP ⊕ OPc, r_i) ⊕ c_i ) ⊕ OPc      for i = 2,3,4,5
 	// r2=0, r3=32, r4=64, r5=96 bit;  c2=..01, c3=..02, c4=..04, c5=..08
 	out := func(rotBits int, c byte) ([]byte, error) {
 		x := rotl(xor(temp, m.opc), rotBits)
@@ -83,7 +83,7 @@ func (m *Milenage) Run(rand, sqn, amf []byte) (*Vectors, error) {
 	return v, nil
 }
 
-// ---- các phép phụ ----
+// ---- helpers ----
 
 func aesEncrypt(key, block []byte) ([]byte, error) {
 	c, err := aes.NewCipher(key)
@@ -103,7 +103,7 @@ func xor(a, b []byte) []byte {
 	return out
 }
 
-// rotl xoay vòng sang trái 16 byte đi `bits` bit (luôn là bội của 8 nên xoay theo byte).
+// rotl rotates a 16-byte block left by `bits` bits (always a multiple of 8, so rotation is byte-wise).
 func rotl(x []byte, bits int) []byte {
 	n := bits / 8
 	out := make([]byte, 16)

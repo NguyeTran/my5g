@@ -12,32 +12,32 @@ import (
 
 // Module 12: Xn handover (TS 23.502 §4.9.1.2, TS 38.413 §8.4.4 Path Switch Request).
 //
-// Xn handover = UE đổi từ gNB nguồn sang gNB đích mà KHÔNG cần AMF điều phối từ đầu:
-// hai gNB tự bàn giao UE qua giao diện Xn, xong việc gNB ĐÍCH mới báo AMF
-// "UE giờ ở chỗ tôi, hãy chuyển đường hầm downlink sang tôi" bằng PathSwitchRequest.
+// Xn handover = the UE moves from the source gNB to the target gNB WITHOUT AMF coordination up front:
+// the two gNBs hand the UE over via the Xn interface, and only afterwards does the TARGET gNB tell the AMF
+// "the UE is now with me, switch the downlink tunnel to me" with a PathSwitchRequest.
 //
-//	gNB đích → AMF : PathSwitchRequest  (đầu hầm mới phía gNB đích: IP + DL TEID)
-//	AMF → SMF → UPF: sửa FAR downlink sang gNB đích (PFCP Session Modification)
-//	AMF → gNB đích : PathSwitchRequestAcknowledge (đầu hầm phía UPF + khoá NH/NCC mới)
+//	target gNB → AMF : PathSwitchRequest  (new target-side tunnel endpoint: IP + DL TEID)
+//	AMF → SMF → UPF  : downlink FAR updated towards the target gNB (PFCP Session Modification)
+//	AMF → target gNB : PathSwitchRequestAcknowledge (UPF-side tunnel endpoint + new NH/NCC keys)
 //
-// UE giữ nguyên IP và PDU Session, chỉ "ống" dưới đất được nối lại sang trạm mới.
+// The UE keeps its IP and PDU Session; only the transport tunnel is re-anchored to the new cell.
 
-// Cell của gNB2: NR Cell Identity 0x000000020 (khác cell của gNB1)
+// gNB2 cell: NR Cell Identity 0x000000020 (different from gNB1's cell)
 var nrCellID2 = aper.BitString{Bytes: []byte{0x00, 0x00, 0x00, 0x02, 0x00}, BitLength: 36}
 
-// BuildPathSwitchRequest: gNB đích báo AMF nhận UE (TS 38.413 §9.2.3.8).
-//   - newRanUeID   : số hiệu gNB ĐÍCH tự đặt cho UE
-//   - srcAmfUeID   : số hiệu AMF đã đặt cho UE (khi còn ở gNB nguồn), để AMF tìm đúng UE
-//   - t            : đường hầm mới, GnbIP/DlTEID là của gNB đích
+// BuildPathSwitchRequest: the target gNB tells the AMF it has taken over the UE (TS 38.413 §9.2.3.8).
+//   - newRanUeID   : RAN-UE-NGAP-ID assigned by the TARGET gNB
+//   - srcAmfUeID   : AMF-UE-NGAP-ID assigned while the UE was on the source gNB, so the AMF can locate it
+//   - t            : new tunnel; GnbIP/DlTEID belong to the target gNB
 func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, error) {
-	// ----- 1. Transfer cho SMF: đầu hầm downlink mới + các luồng QoS gNB đích nhận -----
+	// ----- 1. Transfer for the SMF: new downlink tunnel endpoint + QoS flows accepted by the target gNB -----
 	var tr ngapType.PathSwitchRequestTransfer
 	tr.DLNGUUPTNLInformation.Present = ngapType.UPTransportLayerInformationPresentGTPTunnel
 	tr.DLNGUUPTNLInformation.GTPTunnel = new(ngapType.GTPTunnel)
 	gtp := tr.DLNGUUPTNLInformation.GTPTunnel
 	ip4 := t.GnbIP.To4()
 	if ip4 == nil {
-		return nil, fmt.Errorf("IP gNB đích phải là IPv4")
+		return nil, fmt.Errorf("target gNB IP must be IPv4")
 	}
 	gtp.TransportLayerAddress.Value = aper.BitString{Bytes: ip4, BitLength: 32}
 	teid := make([]byte, 4)
@@ -49,10 +49,10 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	}
 	trBytes, err := aper.MarshalWithParams(tr, "valueExt")
 	if err != nil {
-		return nil, fmt.Errorf("không mã hoá được PathSwitchRequestTransfer: %w", err)
+		return nil, fmt.Errorf("failed to encode PathSwitchRequestTransfer: %w", err)
 	}
 
-	// ----- 2. Vỏ NGAP: InitiatingMessage, thủ tục PathSwitchRequest -----
+	// ----- 2. NGAP envelope: InitiatingMessage, PathSwitchRequest procedure -----
 	pdu := ngapType.NGAPPDU{Present: ngapType.NGAPPDUPresentInitiatingMessage}
 	pdu.InitiatingMessage = new(ngapType.InitiatingMessage)
 	im := pdu.InitiatingMessage
@@ -62,7 +62,7 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	im.Value.PathSwitchRequest = new(ngapType.PathSwitchRequest)
 	ies := &im.Value.PathSwitchRequest.ProtocolIEs
 
-	// Ô 1: RAN-UE-NGAP-ID mới (do gNB đích đặt)
+	// IE 1: new RAN-UE-NGAP-ID (assigned by the target gNB)
 	ie := ngapType.PathSwitchRequestIEs{}
 	ie.Id.Value = ngapType.ProtocolIEIDRANUENGAPID
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
@@ -70,7 +70,7 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	ie.Value.RANUENGAPID = &ngapType.RANUENGAPID{Value: newRanUeID}
 	ies.List = append(ies.List, ie)
 
-	// Ô 2: Source AMF-UE-NGAP-ID: số hiệu AMF đặt cho UE lúc còn ở gNB nguồn
+	// IE 2: Source AMF-UE-NGAP-ID: assigned by the AMF while the UE was on the source gNB
 	ie = ngapType.PathSwitchRequestIEs{}
 	ie.Id.Value = ngapType.ProtocolIEIDSourceAMFUENGAPID
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
@@ -78,7 +78,7 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	ie.Value.SourceAMFUENGAPID = &ngapType.AMFUENGAPID{Value: srcAmfUeID}
 	ies.List = append(ies.List, ie)
 
-	// Ô 3: vị trí mới của UE (cell của gNB2)
+	// IE 3: new UE location (gNB2 cell)
 	ie = ngapType.PathSwitchRequestIEs{}
 	ie.Id.Value = ngapType.ProtocolIEIDUserLocationInformation
 	ie.Criticality.Value = ngapType.CriticalityPresentIgnore
@@ -86,8 +86,8 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	ie.Value.UserLocationInformation = userLocationCell(nrCellID2)
 	ies.List = append(ies.List, ie)
 
-	// Ô 4: UE Security Capabilities (bắt buộc theo chuẩn): mỗi bit là một thuật toán
-	//   E0 00 = 1110 0000 ...: hỗ trợ thuật toán 1, 2, 3 (NEA0/NIA0 luôn có, không cần bit)
+	// IE 4: UE Security Capabilities (mandatory): one bit per algorithm
+	//   E0 00 = 1110 0000 ...: algorithms 1, 2, 3 supported (NEA0/NIA0 are implicit, no bit needed)
 	ie = ngapType.PathSwitchRequestIEs{}
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentIgnore
@@ -101,7 +101,7 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	sc.EUTRAintegrityProtectionAlgorithms.Value = algs
 	ies.List = append(ies.List, ie)
 
-	// Ô 5: danh sách PDU Session cần chuyển đường downlink, mỗi phiên kèm Transfer ở trên
+	// IE 5: list of PDU Sessions whose downlink path must be switched, each with the Transfer above
 	ie = ngapType.PathSwitchRequestIEs{}
 	ie.Id.Value = ngapType.ProtocolIEIDPDUSessionResourceToBeSwitchedDLList
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
@@ -116,25 +116,25 @@ func BuildPathSwitchRequest(srcAmfUeID, newRanUeID int64, t Tunnel) ([]byte, err
 	return ngap.Encoder(pdu)
 }
 
-// PathSwitchResult: những gì gNB đích lấy từ PathSwitchRequestAcknowledge.
+// PathSwitchResult: what the target gNB extracts from PathSwitchRequestAcknowledge.
 type PathSwitchResult struct {
 	AmfUeID int64
 	RanUeID int64
-	NCC     int64             // Next hop Chaining Count: dùng để tạo khoá radio mới cho UE ở gNB đích
-	Ul      []PDUSessionSetup // đầu hầm uplink (phía UPF) của từng phiên sau khi chuyển
+	NCC     int64             // Next hop Chaining Count: used to derive new radio keys for the UE at the target gNB
+	Ul      []PDUSessionSetup // uplink (UPF-side) tunnel endpoint of each session after the switch
 }
 
-// ParsePathSwitchReply đọc trả lời của AMF: Acknowledge → kết quả; Failure → lỗi.
+// ParsePathSwitchReply decodes the AMF reply: Acknowledge → result; Failure → error.
 func ParsePathSwitchReply(data []byte) (*PathSwitchResult, error) {
 	pdu, err := ngap.Decoder(data)
 	if err != nil {
-		return nil, fmt.Errorf("không giải mã được NGAP: %w", err)
+		return nil, fmt.Errorf("failed to decode NGAP: %w", err)
 	}
 	switch pdu.Present {
 	case ngapType.NGAPPDUPresentSuccessfulOutcome:
 		so := pdu.SuccessfulOutcome
 		if so.ProcedureCode.Value != ngapType.ProcedureCodePathSwitchRequest {
-			return nil, fmt.Errorf("nhận SuccessfulOutcome thủ tục %d, không phải PathSwitchRequest", so.ProcedureCode.Value)
+			return nil, fmt.Errorf("received SuccessfulOutcome for procedure %d, expected PathSwitchRequest", so.ProcedureCode.Value)
 		}
 		r := &PathSwitchResult{}
 		for _, ie := range so.Value.PathSwitchRequestAcknowledge.ProtocolIEs.List {
@@ -161,8 +161,8 @@ func ParsePathSwitchReply(data []byte) (*PathSwitchResult, error) {
 		}
 		return r, nil
 	case ngapType.NGAPPDUPresentUnsuccessfulOutcome:
-		return nil, fmt.Errorf("❌ PathSwitchRequestFailure (AMF từ chối chuyển đường hầm)")
+		return nil, fmt.Errorf("❌ PathSwitchRequestFailure (AMF rejected the path switch)")
 	default:
-		return nil, fmt.Errorf("nhận bản tin không mong đợi khi chờ PathSwitch (loại %d)", pdu.Present)
+		return nil, fmt.Errorf("unexpected message while waiting for PathSwitch (type %d)", pdu.Present)
 	}
 }
